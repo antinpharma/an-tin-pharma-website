@@ -4,9 +4,15 @@ import {pathToFileURL} from 'node:url';
 import {verifyPublished} from './verify-published-prices.mjs';
 import {hasDailySync} from './daily-sync-window.mjs';
 
+const vietnamDay = value => Number.isFinite(Date.parse(value))
+  ? new Date(Date.parse(value) + 7 * 3600000).toISOString().slice(0, 10) : null;
+
 export function syncDue(status, {event, schedule, now = new Date()}) {
   if (event !== 'schedule' || !['47 4 * * *','17 5 * * *','47 8 * * *'].includes(schedule)) return true;
-  return !hasDailySync(status, now);
+  if (!hasDailySync(status, now)) return true;
+  const today = vietnamDay(now.toISOString());
+  const sourceCurrent = status?.freshness === 'fresh' && vietnamDay(status?.sourceUpdatedAt) === today;
+  return !sourceCurrent;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

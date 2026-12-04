@@ -51,19 +51,19 @@ test('audit separates price changes, stock status changes and no-op checks witho
   assert.equal(Object.hasOwn(report, 'stock'), false);
 });
 
-test('backup waits for the daily scheduled sync regardless of source age; manual and primary always run', () => {
+test('backup skips only when today has a verified sync of today’s source; manual and primary always run', () => {
   const status = {status: 'checked', freshness: 'fresh', checkedAt: now.toISOString(), sourceUpdatedAt: '2026-09-29T03:00:00Z'};
   const options = {event: 'schedule', schedule: '47 8 * * *', now};
   assert.equal(syncDue(status, options), false);
-  assert.equal(syncDue({...status, freshness: 'stale'}, options), false);
+  assert.equal(syncDue({...status, freshness: 'stale'}, options), true);
   assert.equal(syncDue({...status, checkedAt: '2026-09-28T04:00:00Z'}, options), true);
-  // A boss-owned source can remain unchanged for days. A verified scheduled
-  // sync still completes today's job; only its check time gates backup runs.
+  // If 11:17 synced yesterday's sheet before the boss updated today's prices,
+  // backup schedules re-check so late updates still publish (without extra emails).
   for (const schedule of ['47 4 * * *','17 5 * * *','47 8 * * *']) {
     const retry={...options,schedule,now:new Date('2026-09-29T08:47:00Z')};
-    assert.equal(syncDue({...status,sourceUpdatedAt:'2026-09-28T03:00:00Z'},retry),false);
+    assert.equal(syncDue({...status,sourceUpdatedAt:'2026-09-28T03:00:00Z'},retry),true);
     assert.equal(syncDue(status,retry),false);
-    assert.equal(syncDue({...status,sourceUpdatedAt:'invalid'},retry),false);
+    assert.equal(syncDue({...status,sourceUpdatedAt:'invalid'},retry),true);
     assert.equal(syncDue({...status,checkedAt:'2026-09-29T04:16:59Z'},retry),true);
     assert.equal(syncDue({...status,checkedAt:'2026-09-29T04:17:00Z'},retry),false);
     assert.equal(syncDue({...status,checkedAt:'2026-09-30T04:17:00Z'},retry),true);

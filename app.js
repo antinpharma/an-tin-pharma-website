@@ -449,7 +449,7 @@ function contact(name,channel){
     return;
   }
   if(channel==='Facebook' && CONFIG.FACEBOOK_URL){
-    window.open(CONFIG.FACEBOOK_URL,'_blank');
+    window.open(CONFIG.FACEBOOK_URL,'_blank','noopener,noreferrer');
     return;
   }
   alert(`Kênh ${channel} chưa được cấu hình. Sản phẩm đang hỏi: “${name}”.`);
@@ -670,4 +670,14 @@ async function showPriceSyncStatus(){
     if(Date.now()-checked>36*3600000||status.freshness!=='fresh'||Date.now()-source>36*3600000)element.textContent+=' · Vui lòng xác nhận giá qua Zalo.';
   }catch{element.textContent='Chưa xác minh được thời điểm kiểm tra giá. Liên hệ Zalo để xác nhận.';}
 }
+function initFooterContacts(){
+  const links=[['footerZalo',CONFIG.ZALO_URL],['footerFacebook',CONFIG.FACEBOOK_URL]];
+  for(const [id,url] of links){
+    const el=document.getElementById(id);
+    if(!el)continue;
+    if(url)el.href=url;
+    else el.hidden=true;
+  }
+}
+initFooterContacts();
 void showPriceSyncStatus();
