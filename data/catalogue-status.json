@@ -1,17 +1,17 @@
 {
   "version": 1,
   "status": "checked",
-  "checkedAt": "2026-12-11T04:18:33.219Z",
+  "checkedAt": "2026-12-11T20:47:46.671Z",
   "sourceUpdatedAt": "2026-12-11T04:00:00.000Z",
   "sourceLabel": "Update: 11h 11/12",
   "freshness": "fresh",
-  "lastChangedAt": "2026-12-11T04:18:33.219Z",
-  "catalogueSha256": "32d09e4abb300726d76c8da2957456c40c385f7ec40836bd284fb25e5391c792",
+  "lastChangedAt": "2026-12-11T20:47:46.671Z",
+  "catalogueSha256": "0d4fdda203bf879d9215fee3c1993957ac0d3ebb4a077a941743fe7619149f68",
   "total": 765,
-  "changed": 576,
+  "changed": 574,
   "added": 0,
-  "priceChanged": 18,
+  "priceChanged": 57,
   "stockStatusChanged": 574,
-  "contactPrices": 191,
+  "contactPrices": 192,
   "imageFailures": 0
 }
