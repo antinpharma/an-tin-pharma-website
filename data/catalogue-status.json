@@ -1,10 +1,10 @@
 {
   "version": 1,
   "status": "checked",
-  "checkedAt": "2026-12-12T04:17:42.007Z",
+  "checkedAt": "2026-12-12T19:34:28.194Z",
   "sourceUpdatedAt": "2026-12-11T04:00:00.000Z",
   "sourceLabel": "Update: 11h 11/12",
-  "freshness": "fresh",
+  "freshness": "stale",
   "lastChangedAt": "2026-12-11T20:47:46.671Z",
   "catalogueSha256": "0d4fdda203bf879d9215fee3c1993957ac0d3ebb4a077a941743fe7619149f68",
   "total": 765,
