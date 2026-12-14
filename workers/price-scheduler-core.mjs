@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {hasDailySync} from '../scripts/daily-sync-window.mjs';
 
-const site = 'https://antinpharma.github.io/an-tin-pharma-website/';
+const site = 'https://antinpharma.vn/';
 const workflow = 'https://api.github.com/repos/antinpharma/an-tin-pharma-website/actions/workflows/daily-prices.yml';
 export const recipient = 'nguyenphuockhaimkn@gmail.com';
 export const MAX_DAILY_MAILS = 2;

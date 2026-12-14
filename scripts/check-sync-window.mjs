@@ -18,7 +18,7 @@ export function syncDue(status, {event, schedule, now = new Date()}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   let status;
   try {
-    const response = await fetch(`https://antinpharma.github.io/an-tin-pharma-website/data/catalogue-status.json?t=${Date.now()}`,
+    const response = await fetch(`https://antinpharma.vn/data/catalogue-status.json?t=${Date.now()}`,
       {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (response.ok) status = await response.json();
     // Only trust the deployed status if its catalogue identity also matches the repo.

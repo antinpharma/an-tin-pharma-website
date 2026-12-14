@@ -22,7 +22,7 @@ export function makePriceReport({report, syncResult, deployResult, verifyResult,
   if (!fresh) lines.push(verified
     ? 'Nguồn Data sàn chưa xác nhận ngày cập nhật mới. Ngày nguồn được giữ nguyên; đồng bộ dữ liệu hiện có thành công vẫn được tính là hoàn tất, không coi là giá mới của hôm nay.'
     : 'Nguồn Data sàn chưa xác nhận ngày cập nhật mới. Ngày nguồn được giữ nguyên; lần đồng bộ này chưa được xác minh thành công.');
-  lines.push('', 'Website: https://antinpharma.github.io/an-tin-pharma-website/', `Nhật ký: ${runUrl}`,
+  lines.push('', 'Website: https://antinpharma.vn/', `Nhật ký: ${runUrl}`,
     '', 'Giá nguồn lấy theo Product ID + MIENNAM, hệ số ×1.000. Giá xác nhận riêng chỉ dùng khi thiếu dòng MIENNAM. Không đưa số lượng tồn vào báo cáo.');
   return {subject: `[An Tín Pharma] ${outcome} — ${time(report?.checkedAt)}`, text: lines.join('\n')};
 }

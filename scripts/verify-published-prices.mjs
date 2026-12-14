@@ -5,7 +5,7 @@ import {delay} from './price-audit.mjs';
 
 export async function verifyPublished({hash, checkedAt, fetchImpl = fetch, sleep = delay, attempts = 8}) {
   if (!/^[a-f0-9]{64}$/.test(hash || '') || !Number.isFinite(Date.parse(checkedAt))) throw new Error('Missing expected publication identity.');
-  const base = 'https://antinpharma.github.io/an-tin-pharma-website/';
+  const base = 'https://antinpharma.vn/';
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const nonce = `${Date.now()}-${attempt}`;

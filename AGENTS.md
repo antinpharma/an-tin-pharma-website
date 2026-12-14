@@ -6,7 +6,7 @@ Khách hàng xem sản phẩm, giá, hoạt chất, chỉ định và liên hệ
 
 ## Deployment
 - Repository: antinpharma/an-tin-pharma-website
-- Website: https://antinpharma.github.io/an-tin-pharma-website/
+- Website: https://antinpharma.vn/
 - Branch production: main
 - Hosting: GitHub Pages
 - Workflow `.github/workflows/daily-prices.yml` đồng bộ khi push lên main, chạy thủ công hoặc lúc 11:17 hằng ngày theo giờ Việt Nam (cron `17 4 * * *`). Người dùng xác nhận ngày 04/10/2026: vẫn đồng bộ dữ liệu Data sàn hiện có theo lịch dù sếp chưa cập nhật ngày nguồn. Lịch dự phòng 11:47, 12:17 và 15:47 (cron `47 4 * * *`, `17 5 * * *`, `47 8 * * *`) chỉ bỏ qua khi đã đọc thành công từ 11:17 hôm nay, ngày nguồn đã là hôm nay (`freshness === 'fresh'`) và xác minh catalogue/index/status đã xuất bản khớp; nếu lúc 11:17 nguồn vẫn là ngày cũ thì lịch dự phòng vẫn chạy lại để bắt kịp bản cập nhật muộn (không gửi thêm email vì chỉ Cloudflare Worker quản lý hạn mức 2 email/ngày). Lần chạy trước 11:17 không thay thế lịch ngày hôm đó. Ngày nguồn cũ/không xác định không chặn đồng bộ hay email xác nhận; giữ nguyên ngày nguồn và ghi rõ trong báo cáo, không coi là giá mới hôm nay. GitHub có thể trễ hoặc bỏ lượt; không cam kết chính xác theo phút.

@@ -2,7 +2,7 @@
 
 Website catalogue responsive cho An Tín Pharma.
 
-Website: https://antinpharma.github.io/an-tin-pharma-website/
+Website: https://antinpharma.vn/
 Repository: `antinpharma/an-tin-pharma-website`.
 
 ## Chức năng hiện có
