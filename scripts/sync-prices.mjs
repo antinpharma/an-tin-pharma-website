@@ -240,7 +240,7 @@ export async function fetchAvailabilityCheckValues(config, token, fetchImpl = fe
 
 export function renderUpdate(source, html, result) {
   if (!result.changes.length) return { catalogue: source, html };
-  const catalogue = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(result.products, null, 2) + ';\n';
+  const catalogue = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(result.products) + ';\n';
   new Script(catalogue);
   const version = createHash('sha256').update(catalogue).digest('hex').slice(0, 12);
   const pattern = /(<script\s+src=")catalogue\.js(?:\?[^"\s]*)?("\s*>)/g;
