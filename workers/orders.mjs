@@ -191,11 +191,32 @@ export default {
       }else if(admin){
         if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }
-      const authPaths=['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete'];
-      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices',...authPaths].includes(path)) throw new OrderError('Không tìm thấy.',404);
+      const authPaths=['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm'];
+      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...authPaths].includes(path)) throw new OrderError('Không tìm thấy.',404);
       const body=await boundedJson(request,path==='/admin/prices'?MAX_PRICE_BODY:MAX_BODY);
       const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader};
-      if(authPaths.includes(path)){
+      if(path==='/auth/reset/request'){
+        const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
+        const reqRes=await accounts.fetch(new Request('https://internal/auth/reset/request',{method:'POST',headers,body:JSON.stringify(body)}));
+        if(!reqRes.ok){
+          response=reqRes;
+        }else{
+          const data=await reqRes.json();
+          const okMessage='Nếu tài khoản tồn tại, mã xác nhận 6 số đã được gửi tới An Tín Pharma. Vui lòng liên hệ Zalo OA để nhận mã (hiệu lực 15 phút), sau đó nhập mã và mật khẩu mới bên dưới.';
+          if(data.found && data.code){
+            const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
+            const notify=await stub.fetch(new Request('https://internal/internal/reset-notify',{method:'POST',headers,body:JSON.stringify({code:data.code,user:data.user})}));
+            if(!notify.ok){
+              await accounts.fetch(new Request('https://internal/auth/reset/abort',{method:'POST',headers,body:JSON.stringify({userId:data.userId})})).catch(()=>{});
+              response=notify;
+            }else{
+              response=json({ok:true,message:okMessage});
+            }
+          }else{
+            response=json({ok:true,message:okMessage});
+          }
+        }
+      }else if(authPaths.includes(path)){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         response=await accounts.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
       }else{
@@ -229,6 +250,15 @@ export class OrderReceiver {
     try{
       const path=new URL(request.url).pathname,body=await request.json();
       if(path==='/orders/history') return json(await listHistory(this.state.storage,body));
+      if(path==='/internal/reset-notify'){
+        const owner=await this.state.storage.get('owner');
+        if(!owner) throw new OrderError('Kênh hỗ trợ Zalo chưa sẵn sàng. Vui lòng liên hệ Zalo OA An Tín Pharma.',503);
+        const u=body.user||{};
+        const text=`YÊU CẦU ĐẶT LẠI MẬT KHẨU AN TÍN\nKhách: ${singleLine(u.name||'Chưa rõ')}\nSĐT: ${singleLine(u.phone||'')}${u.email?'\nEmail: '+singleLine(u.email):''}\nMã xác nhận (hiệu lực 15 phút): ${singleLine(body.code)}\n\nChỉ cung cấp mã này sau khi xác minh đúng chủ tài khoản.`;
+        const result=await zalo(this.env,'sendMessage',{chat_id:owner,text});
+        if(!result?.message_id) throw new OrderError('Chưa gửi được yêu cầu qua Zalo An Tín. Vui lòng thử lại hoặc liên hệ Zalo OA.',502);
+        return json({ok:true});
+      }
       if(path==='/prices'){
         const record=await this.state.storage.get('prices:current');
         if(!record?.prices) throw new OrderError('Bảng giá đang được cập nhật. Vui lòng thử lại sau ít giây.',503);

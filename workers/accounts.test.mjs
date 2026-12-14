@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scryptSync,randomUUID} from 'node:crypto';
-import {CustomerAccounts,normalizePhone,validateProfile,passwordRecord,verifyPassword} from './accounts.mjs';
-import worker from './orders.mjs';
+import {CustomerAccounts,normalizePhone,normalizeEmail,normalizeIdentifier,validateProfile,passwordRecord,verifyPassword} from './accounts.mjs';
+import worker,{OrderReceiver} from './orders.mjs';
 
 const password=()=>randomUUID()+'Ab';
 const profile={name:'Khách kiểm thử',phone:'0905561550',provinceCode:'1',wardCode:'4',address:'12 Phố kiểm thử'};
@@ -21,7 +21,14 @@ const registration=(secret,extra={})=>({...profile,password:secret,confirmPasswo
 
 test('canonical phone and province/ward validation; no invented addresses or customer categories',()=>{
   assert.equal(normalizePhone('+84 905 561 550'),profile.phone);
+  assert.equal(normalizePhone('84905561550'),profile.phone);
+  assert.equal(normalizePhone('\u200b0905-561-550\ufeff'),profile.phone);
   assert.throws(()=>normalizePhone('12345'));
+  assert.equal(normalizeEmail('  Test.User@Gmail.COM  '),'test.user@gmail.com');
+  assert.equal(normalizeEmail(''), '');
+  assert.throws(()=>normalizeEmail('not-an-email'));
+  assert.deepEqual(normalizeIdentifier('Test@Gmail.com'),{kind:'email',value:'test@gmail.com'});
+  assert.deepEqual(normalizeIdentifier('84905561550'),{kind:'phone',value:'0905561550'});
   assert.equal(validateProfile(profile).province,'Thành phố Hà Nội');
   assert.equal('type' in validateProfile({...profile,type:'admin'}),false);
   assert.throws(()=>validateProfile({...profile,provinceCode:'79',wardCode:'4'}));
@@ -83,4 +90,64 @@ test('order endpoint enforces authentication and replaces forged identity with s
   assert.equal((await worker.fetch(request(''),env)).status,401);assert.equal(forwarded,undefined);
   assert.equal((await worker.fetch(request('Bearer valid'),env)).status,200);
   assert.equal(forwarded.accountId,'actual-id');assert.equal(forwarded.customer.name,profile.name);assert.match(forwarded.customer.address,/Hà Nội/);
+});
+
+test('email login, 8-char password minimum, profile email update, and Zalo 6-digit password reset flow',async t=>{
+  const accState=memoryState(),accDo=new CustomerAccounts(accState);
+  const ordData=new Map([['owner','owner-chat']]);
+  let ordAlarm=null,ordQueue=Promise.resolve();
+  const ordState={storage:{get:async k=>ordData.get(k),put:async(k,v)=>ordData.set(k,v),getAlarm:async()=>ordAlarm,setAlarm:async v=>{ordAlarm=v;}},
+    blockConcurrencyWhile:fn=>{const r=ordQueue.then(fn);ordQueue=r.catch(()=>{});return r;}};
+  const env={ALLOWED_ORIGIN:'https://antinpharma.vn',ZALO_BOT_TOKEN:'123:test-token',ACCOUNTS:{idFromName:()=>1,get:()=>accDo},ORDERS:{idFromName:()=>1,get:()=>new OrderReceiver(ordState,{ZALO_BOT_TOKEN:'123:test-token'})}};
+  const post=async(path,body,token='')=>{
+    const res=await worker.fetch(new Request('https://worker.test'+path,{method:'POST',headers:{Origin:'https://antinpharma.vn','Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)}),env);
+    return {status:res.status,data:await res.json()};
+  };
+  // 7-char password rejected; 8-char password + email accepted.
+  assert.equal((await post('/auth/register',registration('1234567',{email:'khai@gmail.com'}))).status,400);
+  const reg=await post('/auth/register',registration('12345678',{email:'Khai@Gmail.com'}));
+  assert.equal(reg.status,201);
+  assert.equal(reg.data.profile.email,'khai@gmail.com');
+  // Duplicate email rejected.
+  assert.equal((await post('/auth/register',registration('12345678',{phone:'0901111111',email:'khai@gmail.com'}))).status,409);
+  // Login works with email (case-insensitive) AND phone.
+  const byEmail=await post('/auth/login',{identifier:'KHAI@GMAIL.COM',password:'12345678'});
+  assert.equal(byEmail.status,200);
+  assert.equal(byEmail.data.profile.phone,profile.phone);
+  // Profile update can change email and old email stops working.
+  const upd=await post('/auth/profile',{...profile,email:'newmail@gmail.com'},byEmail.data.token);
+  assert.equal(upd.status,200);
+  assert.equal(upd.data.profile.email,'newmail@gmail.com');
+  assert.equal((await post('/auth/login',{identifier:'khai@gmail.com',password:'12345678'})).status,401);
+  assert.equal((await post('/auth/login',{identifier:'newmail@gmail.com',password:'12345678'})).status,200);
+  // Password reset request sends 6-digit code ONLY to owner's Zalo Bot, never leaks code in HTTP response.
+  let zaloSent='';
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    zaloSent=JSON.parse(options.body).text;
+    return Response.json({ok:true,result:{message_id:'z1'}});
+  });
+  const reqUnknown=await post('/auth/reset/request',{identifier:'0909999999'});
+  assert.equal(reqUnknown.status,200);
+  assert.equal(zaloSent,'');
+  const reqKnown=await post('/auth/reset/request',{identifier:'newmail@gmail.com'});
+  assert.equal(reqKnown.status,200);
+  assert.match(zaloSent,/YÊU CẦU ĐẶT LẠI MẬT KHẨU AN TÍN/);
+  const code=zaloSent.match(/Mã xác nhận \(hiệu lực 15 phút\): (\d{6})/)?.[1];
+  assert.ok(code,'Zalo message must contain 6-digit reset code');
+  assert.equal(JSON.stringify(reqKnown.data).includes(code),false,'HTTP response must never expose reset code');
+  // Internal routes cannot be called publicly.
+  assert.equal((await post('/internal/reset-notify',{code:'123456'})).status,404);
+  assert.equal((await post('/auth/reset/abort',{userId:'x'})).status,404);
+  // Wrong code rejected; valid code resets password, revokes old sessions, and signs user in immediately.
+  assert.equal((await post('/auth/reset/confirm',{identifier:'newmail@gmail.com',code:'000000'===code?'111111':'000000',password:'newpass88',confirmPassword:'newpass88'})).status,400);
+  const confirmed=await post('/auth/reset/confirm',{identifier:'newmail@gmail.com',code,password:'newpass88',confirmPassword:'newpass88'});
+  assert.equal(confirmed.status,200);
+  assert.ok(confirmed.data.token);
+  assert.equal((await post('/auth/me',{},byEmail.data.token)).status,401);
+  assert.equal((await post('/auth/me',{},confirmed.data.token)).status,200);
+  // Reset code is single-use.
+  assert.equal((await post('/auth/reset/confirm',{identifier:'newmail@gmail.com',code,password:'otherpass8',confirmPassword:'otherpass8'})).status,400);
+  // Delete removes user, phone, AND email indexes cleanly.
+  assert.equal((await post('/auth/delete',{currentPassword:'newpass88'},confirmed.data.token)).status,200);
+  assert.equal([...accState.data.keys()].some(k=>k.startsWith('email:')||k.startsWith('phone:')||k.startsWith('user:')||k.startsWith('reset:')),false);
 });

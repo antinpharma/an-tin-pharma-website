@@ -323,6 +323,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,t
 .account-form{display:flex;flex-direction:column;gap:0}
 .account-form[hidden]{display:none}
 .account-form>label:not(.check-label){font-size:13px;font-weight:600;margin:18px 0 7px}
+.account-form>label small{font-weight:400;color:var(--muted)}
+.account-reset-confirm{border-top:1px solid #e0ece2;margin-top:20px;padding-top:16px}
+.account-reset-confirm h3{margin:0;font-size:16px;color:#126439}
 .account-form input:not([type="checkbox"]),.account-form select{font:inherit;font-size:16px;min-height:48px;width:100%;min-width:0;padding:11px 13px;border:1px solid #ccd8ce;border-radius:8px;color:var(--text);background:white}
 .account-form input[readonly],.direct-order input[readonly]{background:#f2f6f3;color:#536258}
 .account-form select:disabled{background:#f2f6f3}

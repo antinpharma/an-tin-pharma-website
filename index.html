@@ -7,7 +7,7 @@
   <meta name="description" content="Danh mục sản phẩm An Tín Pharma - tìm kiếm sản phẩm, xem giá, hoạt chất và liên hệ tư vấn.">
   <title>An Tín Pharma | Danh mục sản phẩm</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=20261214-private-prices-1">
+  <link rel="stylesheet" href="style.css?v=20261214-email-reset-1">
 </head>
 <body>
 <header class="header">
@@ -218,31 +218,50 @@
   <div class="account-content">
     <form id="loginForm" class="account-form">
       <p>Đăng nhập để xem giá sản phẩm, lưu thông tin và gửi yêu cầu đặt hàng.</p>
-      <label for="loginPhone">Số điện thoại</label><input id="loginPhone" name="phone" type="tel" autocomplete="username" inputmode="tel" required maxlength="20" placeholder="Nhập số điện thoại">
+      <label for="loginPhone">Số điện thoại hoặc Email</label><input id="loginPhone" name="identifier" type="text" autocomplete="username" inputmode="email" required maxlength="120" placeholder="Nhập số điện thoại hoặc email">
       <label for="loginPassword">Mật khẩu</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="Nhập mật khẩu">
       <label class="check-label"><input type="checkbox" data-show-password="loginForm"> Hiện mật khẩu</label>
       <button class="btn account-submit" type="submit">Đăng nhập</button>
-      <a class="account-link forgot-password" target="_blank" rel="noopener noreferrer">Quên mật khẩu? Liên hệ An Tín qua Zalo</a>
+      <button class="account-link" type="button" data-account-view="reset">Quên mật khẩu? Lấy lại mật khẩu</button>
       <button class="account-link" type="button" data-account-view="register">Chưa có tài khoản? Đăng ký ngay</button>
     </form>
     <form id="registerForm" class="account-form" hidden>
       <label for="registerName">Họ và tên</label><input id="registerName" name="name" autocomplete="name" required minlength="2" maxlength="80" placeholder="Nhập họ tên">
-      <label for="registerPhone">Số điện thoại</label><input id="registerPhone" name="phone" type="tel" autocomplete="username" inputmode="tel" required maxlength="20" placeholder="Nhập số điện thoại của bạn">
+      <label for="registerPhone">Số điện thoại</label><input id="registerPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" required maxlength="20" placeholder="VD: 0905123456">
+      <label for="registerEmail">Email <small>(không bắt buộc — dùng để đăng nhập nhanh)</small></label><input id="registerEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="VD: tenban@gmail.com">
       <label for="registerProvince">Tỉnh/Thành phố</label><select id="registerProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
       <label for="registerWard">Xã/Phường</label><select id="registerWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
       <label for="registerAddress">Địa chỉ cụ thể</label><input id="registerAddress" name="address" autocomplete="street-address" required minlength="5" maxlength="200" placeholder="Số nhà, đường, thôn/tổ…">
-      <label for="registerPassword">Mật khẩu</label><input id="registerPassword" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="Ít nhất 12 ký tự" aria-describedby="passwordHint">
-      <small id="passwordHint">Bạn có thể dùng một câu dài, dễ nhớ làm mật khẩu.</small>
-      <label for="registerConfirm">Nhập lại mật khẩu</label><input id="registerConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="Nhập lại mật khẩu">
+      <label for="registerPassword">Mật khẩu</label><input id="registerPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự" aria-describedby="passwordHint">
+      <small id="passwordHint">Ít nhất 8 ký tự, dễ nhớ với bạn.</small>
+      <label for="registerConfirm">Nhập lại mật khẩu</label><input id="registerConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Nhập lại mật khẩu">
       <label class="check-label"><input type="checkbox" data-show-password="registerForm"> Hiện mật khẩu</label>
       <label class="check-label"><input name="consent" type="checkbox" required> Tôi đồng ý để An Tín lưu thông tin tài khoản và dùng thông tin liên hệ, địa chỉ để xử lý yêu cầu đặt hàng.</label>
       <button class="btn account-submit" type="submit">Đăng ký tài khoản</button>
     </form>
+    <section id="resetView" hidden>
+      <form id="resetRequestForm" class="account-form">
+        <p>Nhập số điện thoại hoặc email tài khoản. Mã xác nhận 6 số (hiệu lực 15 phút) sẽ được gửi về Zalo An Tín Pharma để xác minh và cấp lại mật khẩu cho bạn.</p>
+        <label for="resetIdentifier">Số điện thoại hoặc Email</label><input id="resetIdentifier" name="identifier" type="text" autocomplete="username" inputmode="email" required maxlength="120" placeholder="Nhập số điện thoại hoặc email">
+        <button class="btn account-submit" type="submit">Gửi yêu cầu mã xác nhận</button>
+        <a class="account-link forgot-password" target="_blank" rel="noopener noreferrer">Nhắn Zalo OA An Tín để nhận mã 6 số</a>
+      </form>
+      <form id="resetConfirmForm" class="account-form account-reset-confirm">
+        <h3>Nhập mã 6 số &amp; mật khẩu mới</h3>
+        <label for="resetCode">Mã xác nhận 6 số</label><input id="resetCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6" placeholder="Nhập 6 chữ số">
+        <label for="resetPassword">Mật khẩu mới</label><input id="resetPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự">
+        <label for="resetConfirm">Nhập lại mật khẩu mới</label><input id="resetConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Nhập lại mật khẩu mới">
+        <label class="check-label"><input type="checkbox" data-show-password="resetConfirmForm"> Hiện mật khẩu</label>
+        <button class="btn account-submit" type="submit">Đặt lại mật khẩu &amp; Đăng nhập</button>
+        <button class="account-link" type="button" data-account-view="login">← Quay lại đăng nhập</button>
+      </form>
+    </section>
     <section id="profileView" hidden>
       <p class="account-welcome" id="accountWelcome"></p>
       <form id="profileForm" class="account-form">
         <label for="profileName">Họ và tên</label><input id="profileName" name="name" autocomplete="name" required minlength="2" maxlength="80">
         <label for="profilePhone">Số điện thoại đăng nhập</label><input id="profilePhone" type="tel" readonly>
+        <label for="profileEmail">Email đăng nhập <small>(không bắt buộc)</small></label><input id="profileEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="Thêm email để đăng nhập thuận tiện">
         <label for="profileProvince">Tỉnh/Thành phố</label><select id="profileProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
         <label for="profileWard">Xã/Phường</label><select id="profileWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
         <label for="profileAddress">Địa chỉ cụ thể</label><input id="profileAddress" name="address" autocomplete="street-address" required minlength="5" maxlength="200">
@@ -250,8 +269,8 @@
       </form>
       <details class="account-security"><summary>Đổi mật khẩu</summary><form id="passwordForm" class="account-form">
         <label for="currentPassword">Mật khẩu hiện tại</label><input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">
-        <label for="newPassword">Mật khẩu mới</label><input id="newPassword" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
-        <label for="confirmNewPassword">Nhập lại mật khẩu mới</label><input id="confirmNewPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+        <label for="newPassword">Mật khẩu mới</label><input id="newPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự">
+        <label for="confirmNewPassword">Nhập lại mật khẩu mới</label><input id="confirmNewPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
         <button class="btn account-submit" type="submit">Đổi mật khẩu</button>
       </form></details>
       <button class="btn account-logout" id="logoutAccount" type="button">Đăng xuất</button>
@@ -270,7 +289,7 @@
 <script src="catalogue.js?v=74e6413c308d"></script>
 <script src="product-groups.js?v=20261024-review-1"></script>
 <script src="product-departments.js?v=20261024-review-1"></script>
-<script src="accounts.js?v=20261214-auth-hardening-1"></script>
+<script src="accounts.js?v=20261214-email-reset-1"></script>
 <script src="customer-tools.js?v=20261214-auth-hardening-1"></script>
 <script src="app.js?v=20261214-auth-hardening-1"></script>
 </body>

@@ -1,24 +1,40 @@
-/* Customer profiles stay on the server. The tab stores only a short-lived session token. */
+/* Customer profiles stay on the server. Browser stores only the 8-hour session token. */
 (()=>{
   const key='antin-account-session-v1',dialog=document.getElementById('accountDialog');
   const feedback=document.getElementById('accountFeedback');
   let token='',profile=null,busy=false,locationData=null,locationPromise=null;
-  try{token=sessionStorage.getItem(key)||'';}catch{}
+  function readStoredToken(){
+    try{const v=localStorage.getItem(key);if(v)return v;}catch{}
+    try{
+      const legacy=sessionStorage.getItem(key)||'';
+      if(legacy){try{localStorage.setItem(key,legacy);sessionStorage.removeItem(key);}catch{}return legacy;}
+    }catch{}
+    return '';
+  }
+  function saveStoredToken(value){
+    try{localStorage.setItem(key,value);try{sessionStorage.removeItem(key);}catch{}return;}catch{}
+    try{sessionStorage.setItem(key,value);}catch{}
+  }
+  function clearStoredToken(){
+    try{localStorage.removeItem(key);}catch{}
+    try{sessionStorage.removeItem(key);}catch{}
+  }
+  token=readStoredToken();
   const apiBase=new URL(window.ANTIN_CONFIG.ORDER_API_URL).origin;
   const $=id=>document.getElementById(id);
-  const report=(message,error=false)=>{feedback.textContent=message;feedback.dataset.error=String(error);if(error&&dialog.open)feedback.scrollIntoView({block:'nearest'});};
+  const report=(message,error=false)=>{feedback.textContent=message;feedback.dataset.error=String(error);if(message&&dialog.open)feedback.scrollIntoView({block:'nearest'});};
   function emit(){
     $('accountLabel').textContent=profile?'Tài khoản':'Đăng nhập';
     $('accountToggle').title=profile?'Tài khoản của '+profile.name:'Đăng nhập hoặc đăng ký';
     window.dispatchEvent(new CustomEvent('antin-account-changed',{detail:profile}));
   }
   function clear(){
-    token='';profile=null;try{sessionStorage.removeItem(key);}catch{}
+    token='';profile=null;clearStoredToken();
     dialog.querySelectorAll('form').forEach(form=>form.reset());$('accountWelcome').textContent='';
     dialog.querySelectorAll('details').forEach(details=>details.open=false);emit();
   }
   function accept(data){
-    if(data.token){token=data.token;try{sessionStorage.setItem(key,token);}catch{}}
+    if(data.token){token=data.token;saveStoredToken(token);}
     if(data.profile)profile=data.profile;
     emit();
   }
@@ -31,7 +47,7 @@
     });
     const result=await response.json().catch(()=>({}));
     if(!response.ok||!result.ok){
-      if(response.status===401&&!['login','register'].includes(action)&&token===sessionToken)clear();
+      if(response.status===401&&!['login','register','reset/request','reset/confirm'].includes(action)&&token===sessionToken)clear();
       const error=new Error(result.error||'Chưa thực hiện được yêu cầu. Vui lòng thử lại.');error.status=response.status;throw error;
     }
     return result;
@@ -60,17 +76,25 @@
   async function view(name){
     dialog.scrollTop=0;
     const signed=name==='profile'&&profile;
-    $('accountTitle').textContent=signed?'Tài khoản của bạn':name==='register'?'Đăng ký tài khoản':'Đăng nhập';
-    $('accountTabs').hidden=Boolean(signed);
-    $('loginForm').hidden=name!=='login';$('registerForm').hidden=name!=='register';$('profileView').hidden=!signed;
+    const isReset=name==='reset'&&!signed;
+    $('accountTitle').textContent=signed?'Tài khoản của bạn':isReset?'Quên mật khẩu':name==='register'?'Đăng ký tài khoản':'Đăng nhập';
+    $('accountTabs').hidden=Boolean(signed||isReset);
+    $('loginForm').hidden=name!=='login'||signed;
+    $('registerForm').hidden=name!=='register'||signed;
+    $('resetView').hidden=!isReset;
+    $('profileView').hidden=!signed;
     document.querySelectorAll('.account-tabs button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accountView===name)));
     report('');
+    if(isReset){
+      const typed=$('loginPhone').value.trim();
+      if(typed&&!$('resetIdentifier').value.trim())$('resetIdentifier').value=typed;
+    }
     if(name==='register'||signed){
       try{
         await locations();
         if(signed&&profile){
           $('accountWelcome').textContent='Xin chào '+profile.name+'. Thông tin này sẽ được dùng khi gửi đơn.';
-          $('profileName').value=profile.name;$('profilePhone').value=profile.phone;$('profileAddress').value=profile.address;
+          $('profileName').value=profile.name;$('profilePhone').value=profile.phone;$('profileEmail').value=profile.email||'';$('profileAddress').value=profile.address;
           $('profileProvince').value=profile.provinceCode;wards('profile',profile.wardCode);
         }
       }catch(error){report(error.message,true);}
@@ -99,7 +123,7 @@
     if(password&&confirm&&password.value!==confirm.value){confirm.setCustomValidity('Mật khẩu nhập lại chưa trùng khớp.');confirm.reportValidity();return false;}
     return true;
   }
-  for(const form of ['registerForm','passwordForm'])for(const name of ['password','confirmPassword'])$(form).elements.namedItem(name).addEventListener('input',()=>$(form).elements.namedItem('confirmPassword').setCustomValidity(''));
+  for(const form of ['registerForm','passwordForm','resetConfirmForm'])for(const name of ['password','confirmPassword'])$(form).elements.namedItem(name).addEventListener('input',()=>$(form).elements.namedItem('confirmPassword').setCustomValidity(''));
   $('loginForm').addEventListener('submit',event=>{
     event.preventDefault();const body=values(event.target);
     run(async()=>{accept(await request('login',body));wipePasswords();dialog.close();});
@@ -108,6 +132,17 @@
     event.preventDefault();if(!checkConfirmation(event.target))return;
     const body=values(event.target);body.consent=event.target.elements.namedItem('consent').checked;
     run(async()=>{accept(await request('register',body));event.target.reset();wards('register');wipePasswords();dialog.close();});
+  });
+  $('resetRequestForm').addEventListener('submit',event=>{
+    event.preventDefault();const body=values(event.target);
+    run(async()=>{const res=await request('reset/request',body);report(res.message||'Đã gửi yêu cầu mã xác nhận.');$('resetCode').focus();});
+  });
+  $('resetConfirmForm').addEventListener('submit',event=>{
+    event.preventDefault();if(!checkConfirmation(event.target))return;
+    const identifier=$('resetIdentifier').value.trim();
+    if(!identifier){report('Vui lòng nhập số điện thoại hoặc email ở ô phía trên.',true);$('resetIdentifier').focus();return;}
+    const body={identifier,...values(event.target)};
+    run(async()=>{accept(await request('reset/confirm',body));$('resetRequestForm').reset();event.target.reset();wipePasswords();dialog.close();});
   });
   $('profileForm').addEventListener('submit',event=>{
     event.preventDefault();const body=values(event.target);
@@ -132,6 +167,15 @@
     $(input.dataset.showPassword).querySelectorAll('input[autocomplete="current-password"],input[autocomplete="new-password"]').forEach(field=>field.type=input.checked?'text':'password');
   }));
   document.querySelector('.forgot-password').href=window.ANTIN_CONFIG.ZALO_URL;
+  window.addEventListener('storage',event=>{
+    if(event.key!==key)return;
+    const nextToken=event.newValue||'';
+    if(!nextToken){if(token||profile)clear();return;}
+    if(nextToken!==token){
+      token=nextToken;
+      request('me').then(data=>{if(token===nextToken)accept(data);}).catch(()=>{});
+    }
+  });
   const initialToken=token;
   const ready=token?request('me').then(data=>{if(token===initialToken)accept(data);}).catch(()=>{ /* Invalid sessions are cleared; a failed connection must not clear a newer login. */ }):Promise.resolve();
   window.AntinAccount={open,ready,get profile(){return profile;},headers:()=>token?{Authorization:'Bearer '+token}:{},expire:clear};
