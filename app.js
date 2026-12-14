@@ -400,7 +400,7 @@ async function sendDirectOrder(event){
     const response=await fetch(CONFIG.ORDER_API_URL,{
       method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},body:JSON.stringify({requestId,...payload}),signal:controller.signal,credentials:'omit',redirect:'error'
     });
-    const result=await response.json();
+    const result=await response.json().catch(()=>({}));
     if(!response.ok || result.ok!==true || result.requestId!==requestId){
       if(response.status===401){window.AntinAccount.expire();window.AntinAccount.open('login');}
       feedback.dataset.error='true';
@@ -738,6 +738,13 @@ document.getElementById('customerPhone').addEventListener('input',resetOrderFeed
 document.getElementById('checkoutCart').addEventListener('click',()=>{
   if(!cartRows(true).length) return;
   if(!window.AntinAccount?.profile){window.AntinAccount?.open('login');return;}
+  if(PRIVATE_PRICES && priceState!=='ready'){
+    document.getElementById('cartFeedback').textContent=priceState==='error'
+      ? 'Chưa tải được bảng giá. Đang thử tải lại, vui lòng bấm Liên hệ Zalo lại sau ít giây.'
+      : 'Đang tải bảng giá, vui lòng đợi giây lát rồi bấm Liên hệ Zalo.';
+    if(priceState==='error') void loadPrivatePrices();
+    return;
+  }
   if(!CONFIG.ZALO_URL){
     document.getElementById('cartFeedback').textContent='Kênh Zalo chưa được cấu hình.';
     return;

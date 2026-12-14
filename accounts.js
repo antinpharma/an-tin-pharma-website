@@ -29,7 +29,7 @@
       method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},
       body:JSON.stringify(body),credentials:'omit',redirect:'error',signal:controller.signal
     });
-    const result=await response.json();
+    const result=await response.json().catch(()=>({}));
     if(!response.ok||!result.ok){
       if(response.status===401&&!['login','register'].includes(action)&&token===sessionToken)clear();
       const error=new Error(result.error||'Chưa thực hiện được yêu cầu. Vui lòng thử lại.');error.status=response.status;throw error;
@@ -77,7 +77,8 @@
     }
   }
   function open(name){
-    view(name||(profile?'profile':'login'));
+    document.querySelector('.filter-toggle[aria-expanded="true"]')?.click();
+    view(profile?'profile':(name||'login'));
     if(!dialog.open)dialog.showModal();
   }
   function wipePasswords(){

@@ -20,7 +20,7 @@
     try{
       const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json',...auth},
         credentials:'omit',redirect:'error',body:JSON.stringify(body),signal:controller.signal});
-      const result=await response.json();
+      const result=await response.json().catch(()=>({}));
       if(!response.ok||result.ok!==true){
         if(response.status===401&&window.AntinAccount.headers().Authorization===auth.Authorization)window.AntinAccount.expire();
         const error=new Error(result.error||'Chưa thực hiện được yêu cầu.');error.uncertain=result.uncertain;error.status=response.status;throw error;
