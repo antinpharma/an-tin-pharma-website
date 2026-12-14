@@ -83,31 +83,46 @@ test('stock status uses only column G and exact southern IDs, with no leaked sto
   assert.equal(updateCatalogue(result,values,1000).changes.length,0);
 });
 
-test('missing southern Check rows mark every absent product sold out without changing product data', () => {
-  const values = [[], ['', 'product_id', 'sales_region_code'],
-    ['unused', '1146', 'MIENNAM'], ['unused', '1505', 'MIENBAC']];
-  const original = products.map(p => ({...p, availability:'in_stock'}));
+test('missing southern Check rows mark every absent product sold out and sync column F category', () => {
+  const checkHeaders = ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'];
+  const values = [[], checkHeaders,
+    ['unused', '1146', 'MIENNAM', 'Ignore Check name', 'Ignore brand', 'Thuốc kê đơn'],
+    ['unused', '1505', 'MIENBAC', 'North name', 'North brand', 'Thuốc không kê đơn']];
+  const original = products.map(p => ({...p, category: 'Thực phẩm chức năng', availability:'in_stock'}));
   const result = applyAvailabilityCheck(original, values);
   assert.equal(result.length, original.length);
   assert.equal(result[0].availability, 'in_stock');
+  assert.equal(result[0].category, 'Thuốc kê đơn');
+  assert.equal(result[0].name, original[0].name);
   assert.deepEqual(result[1], {...original[1], availability:'out_of_stock'});
   assert.deepEqual(applyAvailabilityCheck(original, [values[0],values[1],...values.slice(2).reverse()]), result);
   assert.equal(original[1].availability, 'in_stock');
+  assert.equal(original[0].category, 'Thực phẩm chức năng');
+  // Blank column F preserves existing category without erasing it.
+  const blankCat = [[], checkHeaders, ['unused', '1146', 'MIENNAM', '', '', '']];
+  assert.equal(applyAvailabilityCheck(original, blankCat)[0].category, 'Thực phẩm chức năng');
   for (const availability of ['out_of_stock', 'unknown']) {
     assert.equal(applyAvailabilityCheck([{...original[0],availability}],values)[0].availability, availability);
   }
-  // After returning to Check, the next successful sync restores the source status.
+  // After returning to Check, the next successful sync restores the source status and category.
   const restocked = updateCatalogue(result, [[],[...headers,'Tồn khả dụng'],
     [...row(1146,'MIENNAM',113),3],[...row(1505,'MIENNAM',322),2]],1000).products;
-  assert.equal(applyAvailabilityCheck(restocked,[...values,['unused','1505','MIENNAM']])[1].availability,'in_stock');
+  const restored = applyAvailabilityCheck(restocked,[...values,['unused','1505','MIENNAM','','','Thuốc không kê đơn']]);
+  assert.equal(restored[1].availability,'in_stock');
+  assert.equal(restored[1].category,'Thuốc không kê đơn');
 });
 
 test('empty, malformed or failed Check reads cannot turn the whole catalogue into sold out', () => {
+  const checkHeaders = ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'];
   for (const values of [[],[[],['bad header']],
-    [[],['','product_id','sales_region_code']],
-    [[],['','product_id','sales_region_code'],['','1505','MIENBAC']],
-    [[],['','product_id','sales_region_code'],['','','MIENNAM']],
-    [[],['','product_id','sales_region_code'],['','#REF!','MIENNAM']]]) {
+    [[],['','product_id','sales_region_code'],['','1146','MIENNAM']],
+    [[],checkHeaders],
+    [[],checkHeaders,['','1505','MIENBAC','','','Thuốc kê đơn']],
+    [[],checkHeaders,['','','MIENNAM','','','Thuốc kê đơn']],
+    [[],checkHeaders,['','#REF!','MIENNAM','','','Thuốc kê đơn']],
+    [[],checkHeaders,['','1146','MIENNAM','','',123]],
+    [[],checkHeaders,['','1146','MIENNAM','','','#N/A']],
+    [[],checkHeaders,['','1146','MIENNAM','','','Thuốc kê đơn'],['','1146','MIENNAM','','','Thuốc không kê đơn']]]) {
     assert.throws(() => applyAvailabilityCheck(products, values));
   }
 });
@@ -243,8 +258,8 @@ test('sync uses authenticated unformatted read; failure leaves files intact; rep
       assert.equal(url.searchParams.get('valueRenderOption'), 'UNFORMATTED_VALUE');
       assert.equal(options.headers.Authorization, 'Bearer test-only');
       if (url.pathname.includes('/check-id/')) {
-        assert.match(decodeURIComponent(url.pathname), /'Check'!A1:C$/);
-        return {ok:true,json:async()=>({values:[[],['','product_id','sales_region_code'],['',1146,'MIENNAM']]})};
+        assert.match(decodeURIComponent(url.pathname), /'Check'!A1:F$/);
+        return {ok:true,json:async()=>({values:[[],['','product_id','sales_region_code','product_name','brand','product_category'],['',1146,'MIENNAM','','','Thuốc kê đơn']]})};
       }
       if (url.pathname.includes('/backup-id/')) {
         assert.match(decodeURIComponent(url.pathname), /'Sheet1'!A1:J$/);
@@ -260,6 +275,7 @@ test('sync uses authenticated unformatted read; failure leaves files intact; rep
     assert.equal(status.priceChanged, 1);
     assert.equal(status.total, 2);
     assert.equal(readWindow(after, 'ANTIN_PRODUCTS')[0].price, '113.000đ');
+    assert.equal(readWindow(after, 'ANTIN_PRODUCTS')[0].category, 'Thuốc kê đơn');
     assert.equal(readWindow(after, 'ANTIN_PRODUCTS')[1].availability, 'out_of_stock');
     assert.equal((await syncPrices({ root, token: 'test-only', fetchImpl })).changes.length, 0);
     assert.equal(await readFile(join(root, 'catalogue.js'), 'utf8'), after);

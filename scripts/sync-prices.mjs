@@ -117,23 +117,44 @@ export function updateAvailability(products,values){
 }
 
 export function applyAvailabilityCheck(products, values) {
-  const headers = values?.[1]?.slice(0, 3);
-  const required = ['product_id', 'sales_region_code'];
+  const headers = values?.[1]?.slice(0, 6);
+  const required = ['product_id', 'sales_region_code', 'product_category'];
   if (!Array.isArray(headers) || required.some(h => headers.filter(v => v === h).length !== 1)) {
-    throw new Error('Expected unique Product ID and region headers in Check row 2. Catalogue was not changed.');
+    throw new Error('Expected unique Product ID, region and category headers in Check row 2. Catalogue was not changed.');
   }
-  const [idCol, regionCol] = required.map(h => headers.indexOf(h));
+  const [idCol, regionCol, categoryCol] = required.map(h => headers.indexOf(h));
   const present = new Set();
+  const categories = new Map();
   for (const row of values.slice(2)) {
     if (row[regionCol] !== 'MIENNAM') continue;
     const id = String(row[idCol] ?? '').trim();
     if (!/^\d+$/.test(id)) throw new Error('Invalid MIENNAM Product ID in Check. Catalogue was not changed.');
     present.add(id);
+    const rawCategory = row[categoryCol];
+    if (rawCategory != null && typeof rawCategory !== 'string') {
+      throw new Error(`Invalid Check product_category for product ${id}. Catalogue was not changed.`);
+    }
+    const category = rawCategory?.trim() || '';
+    if (/^#(?:REF!|N\/A|VALUE!|ERROR!|DIV\/0!|NAME\?|NUM!|SPILL!)/.test(category)) {
+      throw new Error(`Sheet error in Check product_category for product ${id}. Catalogue was not changed.`);
+    }
+    if (category) {
+      if (categories.has(id) && categories.get(id) !== category) {
+        throw new Error(`Conflicting Check product_category for product ${id}. Catalogue was not changed.`);
+      }
+      categories.set(id, category);
+    }
   }
   if (!present.size) throw new Error('No MIENNAM products found in Check. Catalogue was not changed.');
   // Presence alone does not prove stock: retain Data san's zero/unknown status.
-  return products.map(product => present.has(String(product.productId))
-    ? {...product} : {...product, availability: 'out_of_stock'});
+  // Sync column F product_category for present southern rows; keep existing category when absent or blank.
+  return products.map(product => {
+    const id = String(product.productId);
+    const updated = present.has(id) ? {...product} : {...product, availability: 'out_of_stock'};
+    const category = categories.get(id);
+    if (category) updated.category = category;
+    return updated;
+  });
 }
 
 export function readProductDetails(values) {
@@ -214,7 +235,7 @@ export async function fetchDetailValues(config, token, fetchImpl = fetch) {
 }
 
 export async function fetchAvailabilityCheckValues(config, token, fetchImpl = fetch) {
-  return fetchSheetValues(config.AVAILABILITY_CHECK_SHEET_URL, config.AVAILABILITY_CHECK_SHEET_NAME, 'C', token, fetchImpl);
+  return fetchSheetValues(config.AVAILABILITY_CHECK_SHEET_URL, config.AVAILABILITY_CHECK_SHEET_NAME, 'F', token, fetchImpl);
 }
 
 export function renderUpdate(source, html, result) {

@@ -30,6 +30,16 @@ function stripAccents(s=''){
 function esc(s){
   return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
+function categoryKind(category=''){
+  const key=stripAccents(category).trim().toLowerCase();
+  if(key==='thuoc ke don') return 'rx';
+  if(key==='thuoc khong ke don') return 'otc';
+  if(key==='thuc pham chuc nang') return 'supplement';
+  if(key==='duoc my pham') return 'cosmetic';
+  if(key==='thiet bi va vat tu y te') return 'device';
+  if(key==='hang tieu dung') return 'consumer';
+  return 'other';
+}
 function rebuildCategories(){
   const list=[...new Set(products.filter(p=>p.visible).map(p=>p.category).filter(Boolean))];
   categories=['Tất cả',...list];
@@ -410,11 +420,15 @@ function appendProducts(){
     </div>
     <div class="card-body">
       <h3>${esc(p.name)}</h3>
-      <div class="product-group-label">${esc(GROUPS.groupFor(p).label)}</div>
+      <div class="product-tags">
+        ${p.category?`<span class="product-category-badge" data-category-kind="${categoryKind(p.category)}">${esc(p.category)}</span>`:''}
+        <span class="product-group-label">${esc(GROUPS.groupFor(p).label)}</span>
+      </div>
       ${p.brand?`<div class="meta"><b>Hãng:</b> ${esc(p.brand)}</div>`:''}
       <div class="price">${esc(p.price)}</div>
       <details class="product-details">
         <summary>Thông tin sản phẩm</summary>
+        <div class="meta"><b>Phân loại:</b> ${esc(p.category||'Đang cập nhật')}</div>
         <div class="meta"><b>Hoạt chất:</b> ${esc(p.active||'Đang cập nhật')}</div>
         <div class="indication"><b>Chỉ định:</b> ${esc(p.indication||'Đang cập nhật')}</div>
       </details>
