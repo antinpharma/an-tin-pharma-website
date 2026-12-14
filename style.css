@@ -124,6 +124,14 @@ h1 span{color:var(--orange)}
 .meta{font-size:14px;color:var(--muted);line-height:1.5}
 .meta b{color:var(--text)}
 .price{font-size:18px;font-weight:800;color:var(--orange)}
+.price-slot{display:flex;align-items:center}
+.price-status{font-size:13px;font-weight:600;color:var(--muted)}
+.price-locked{display:inline-flex;align-items:center;gap:6px;padding:7px 11px;min-height:36px;border:1px solid #f0cba8;border-radius:9px;background:var(--cream);color:#a74120;font-size:13px;font-weight:700;line-height:1.3;cursor:pointer;text-align:left}
+.price-locked:hover{background:#ffeedb;border-color:#e8ab78}
+.price-locked svg{flex-shrink:0}
+.price-retry{background:#fff4f2;border-color:#f0c4bc;color:#a52f22}
+.cart-item-price .price{font-size:16px}
+.cart-item-price .price-locked{font-size:12px;padding:5px 9px;min-height:32px}
 .indication{font-size:13px;color:#5e6870;line-height:1.5;min-height:58px}
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:auto}
 .btn{border:0;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer}
@@ -367,6 +375,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,t
   .card h3{font-size:14px;line-height:1.45}
   .card .meta{font-size:12px;line-height:1.45}
   .card .price{font-size:17px}
+  .card .price-locked{width:100%;justify-content:center;padding:6px 8px;min-height:34px;font-size:11px;gap:4px}
+  .card .price-locked svg{width:12px;height:12px}
+  .card .price-status{font-size:12px}
   .card .product-tags{gap:4px}
   .card .product-category-badge,.card .product-group-label{font-size:10px;padding:3px 6px}
   .card .product-details{font-size:12px}

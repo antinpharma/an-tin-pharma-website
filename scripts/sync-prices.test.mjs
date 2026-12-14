@@ -352,3 +352,51 @@ test('backup rejects conflicting IDs, malformed headers and cell errors before p
     assert.throws(()=>readProductDetails(values));
   }
 });
+
+test('PRIVATE_PRICES pushes prices to Worker, strips price from public catalogue.js, and fails closed on upload error', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'antin-private-prices-'));
+  try {
+    const source = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(products) + ';';
+    const html = '<script src="config.js"></script><script src="catalogue.js?v=old"></script>';
+    const config = {
+      PRICE_SOURCE_SHEET_URL: 'https://docs.google.com/spreadsheets/d/test-id/edit', PRICE_SHEET_NAME: 'check', PRICE_REGION: 'MIENNAM', PRICE_MULTIPLIER: 1000,
+      DETAIL_SOURCE_SHEET_URL: 'https://docs.google.com/spreadsheets/d/backup-id/edit', DETAIL_SHEET_NAME: 'Sheet1',
+      AVAILABILITY_CHECK_SHEET_URL: 'https://docs.google.com/spreadsheets/d/check-id/edit', AVAILABILITY_CHECK_SHEET_NAME: 'Check',
+      ORDER_API_URL: 'https://worker.test/orders', PRIVATE_PRICES: true
+    };
+    await Promise.all(Object.entries({ 'catalogue.js': source, 'index.html': html, 'config.js': 'window.ANTIN_CONFIG = ' + JSON.stringify(config) + ';', 'app.js': '', 'logo.svg': '<svg/>' })
+      .map(([name, text]) => writeFile(join(root, name), text)));
+    let uploadedBody = null, uploadStatus = 200;
+    const fetchImpl = async (url, options) => {
+      if (String(url) === 'https://worker.test/admin/prices') {
+        assert.equal(options.headers.Authorization, 'Bearer sync-secret-only');
+        uploadedBody = JSON.parse(options.body);
+        if (uploadStatus !== 200) return { ok: false, status: uploadStatus };
+        return { ok: true, json: async () => ({ ok: true, count: Object.keys(uploadedBody.prices).length, pricesSha256: 'a'.repeat(64), priceChanged: 1, updatedAt: '2026-12-14T06:00:00Z' }) };
+      }
+      if (url.pathname.includes('/check-id/')) return { ok: true, json: async () => ({ values: [[], ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'], ['', 1146, 'MIENNAM', '', '', 'Thuốc kê đơn']] }) };
+      if (url.pathname.includes('/backup-id/')) return { ok: true, json: async () => ({ values: [detailHeaders, [1146, 'MIENNAM', '', '', '']] }) };
+      return { ok: true, json: async () => ({ values: table(row(1146, 'MIENNAM', 113), row(1505, 'MIENNAM', 322)) }) };
+    };
+    // Missing key or rejected upload fails closed without touching files.
+    await assert.rejects(syncPrices({ root, token: 'test-only', priceSyncKey: '', fetchImpl }), /PRICE_SYNC_KEY/);
+    uploadStatus = 403;
+    await assert.rejects(syncPrices({ root, token: 'test-only', priceSyncKey: 'sync-secret-only', fetchImpl }), /HTTP 403/);
+    assert.equal(await readFile(join(root, 'catalogue.js'), 'utf8'), source);
+    // Successful upload strips price from public catalogue.js and records pricesSha256 + priceChanged in status.
+    uploadStatus = 200;
+    const res = await syncPrices({ root, token: 'test-only', priceSyncKey: 'sync-secret-only', fetchImpl });
+    assert.equal(uploadedBody.prices['1146'], '113.000đ');
+    assert.equal(uploadedBody.prices['1505'], '322.000đ');
+    const published = readWindow(await readFile(join(root, 'catalogue.js'), 'utf8'), 'ANTIN_PRODUCTS');
+    assert.ok(published.every(p => !Object.hasOwn(p, 'price')));
+    const status = JSON.parse(await readFile(join(root, 'data/catalogue-status.json'), 'utf8'));
+    assert.equal(status.priceChanged, 1);
+    assert.equal(status.pricesSha256, 'a'.repeat(64));
+    assert.equal(res.changes.length, 2);
+    // Repeating the same sync makes zero public catalogue changes.
+    assert.equal((await syncPrices({ root, token: 'test-only', priceSyncKey: 'sync-secret-only', fetchImpl })).changes.length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

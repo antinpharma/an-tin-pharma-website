@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext, Script } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { syncImages } from './sync-images.mjs';
-import {buildAudit, readSheetsJson} from './price-audit.mjs';
+import {buildAudit, readSheetsJson, delay} from './price-audit.mjs';
 
 export function readWindow(source, key) {
   const context = { window: {} };
@@ -260,7 +260,49 @@ export async function validateAssets(root, html, products) {
   }
 }
 
-export async function syncPrices({ root = process.cwd(), token = process.env.GOOGLE_ACCESS_TOKEN, fetchImpl = fetch } = {}) {
+export function stripPublicPrices(products) {
+  return products.map(({ price: _omitted, ...rest }) => rest);
+}
+
+export async function pushPrivatePrices(prices, { url, syncKey, fetchImpl = fetch, sleep = delay } = {}) {
+  if (!syncKey || typeof syncKey !== 'string') throw new Error('Missing PRICE_SYNC_KEY. Private prices were not updated.');
+  if (!url) throw new Error('Missing private price endpoint URL.');
+  const expectedCount = Object.keys(prices || {}).length;
+  if (!expectedCount) throw new Error('Price map is empty.');
+  const payload = JSON.stringify({ prices });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey}` },
+        body: payload,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch {
+      if (attempt === 2) throw new Error('Private price upload failed after 3 network attempts. Catalogue was not changed.');
+      await sleep(1000 * 2 ** attempt);
+      continue;
+    }
+    if (!response.ok) {
+      if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      throw new Error(`Private price upload rejected (HTTP ${response.status}). Catalogue was not changed.`);
+    }
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error('Private price endpoint returned invalid JSON. Catalogue was not changed.'); }
+    if (data?.ok !== true || data.count !== expectedCount || !/^[a-f0-9]{64}$/.test(data.pricesSha256 || '')) {
+      throw new Error('Private price endpoint returned an incomplete receipt. Catalogue was not changed.');
+    }
+    return data;
+  }
+}
+
+export async function syncPrices({ root = process.cwd(), token = process.env.GOOGLE_ACCESS_TOKEN, priceSyncKey = process.env.PRICE_SYNC_KEY, fetchImpl = fetch } = {}) {
   const read = name => readFile(resolve(root, name), 'utf8');
   const [source, html, configSource, app] = await Promise.all(['catalogue.js', 'index.html', 'config.js', 'app.js'].map(read));
   for (const text of [source, configSource, app]) new Script(text);
@@ -281,6 +323,15 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
   result.products = images.products;
   result.imageFailures = images.failures;
   result.imagesDownloaded = images.downloaded;
+  if (config.PRIVATE_PRICES === true) {
+    if (!config.ORDER_API_URL) throw new Error('Missing ORDER_API_URL for private price sync.');
+    const priceMap = Object.fromEntries(result.products.map(p => [String(p.productId), p.price]));
+    const pushUrl = new URL('/admin/prices', config.ORDER_API_URL).href;
+    const pushed = await pushPrivatePrices(priceMap, { url: pushUrl, syncKey: priceSyncKey, fetchImpl });
+    result.priceChangedOverride = pushed.priceChanged;
+    result.pricesSha256 = pushed.pricesSha256;
+    result.products = stripPublicPrices(result.products);
+  }
   result.changes = result.products.filter(p => JSON.stringify(products.find(old => old.productId === p.productId)) !== JSON.stringify(p)).map(p => ({productId:p.productId}));
   const output = renderUpdate(source, html, result);
   await validateAssets(root, output.html, result.products);

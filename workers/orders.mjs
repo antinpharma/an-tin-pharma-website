@@ -3,6 +3,7 @@ import {ServiceError,priceVnd,historySnapshot,listHistory,validateFeedback,feedb
 export {CustomerAccounts};
 
 const MAX_BODY = 16000;
+const MAX_PRICE_BODY = 256000;
 const DAY = 86400000;
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
@@ -10,6 +11,37 @@ class OrderError extends Error {
 }
 const singleLine = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 const money = value => value.toLocaleString('vi-VN')+'đ';
+const validPriceText = value => value==='Liên hệ' || /^(?:\d+|\d{1,3}(?:\.\d{3})+)đ$/.test(value);
+const parseVnd = value => typeof value==='string' && /^(?:\d+|\d{1,3}(?:\.\d{3})+)đ$/.test(value) ? Number(value.replace(/[.đ]/g,'')) : null;
+
+export function validatePriceMap(body){
+  const raw=body?.prices;
+  if(!raw || typeof raw!=='object' || Array.isArray(raw)) throw new OrderError('Thiếu danh sách giá hợp lệ.');
+  const entries=Object.entries(raw);
+  if(!entries.length || entries.length>5000) throw new OrderError('Số lượng sản phẩm trong bảng giá không hợp lệ.');
+  const sorted={};
+  for(const [id,value] of entries.sort(([a],[b])=>a.localeCompare(b))){
+    if(!/^\d+$/.test(id)) throw new OrderError(`Mã sản phẩm không hợp lệ: ${singleLine(id).slice(0,40)}`);
+    if(typeof value!=='string' || !validPriceText(value)) throw new OrderError(`Giá không hợp lệ cho mã ${id}.`);
+    sorted[id]=value;
+  }
+  return sorted;
+}
+
+export function checkPriceScale(previous,next){
+  if(!previous || typeof previous!=='object') return;
+  let compared=0,unitShift=0;
+  for(const [id,nextText] of Object.entries(next)){
+    const oldVal=parseVnd(previous[id]),newVal=parseVnd(nextText);
+    if(!oldVal || !newVal) continue;
+    compared++;
+    const ratio=newVal/oldVal;
+    if((ratio>=0.0008 && ratio<=0.0012) || (ratio>=800 && ratio<=1200)) unitShift++;
+  }
+  if(compared>=10 && unitShift/compared>=0.8){
+    throw new OrderError('Phát hiện thay đổi giá hàng loạt 1.000 lần. Bảng giá chưa được cập nhật.',409);
+  }
+}
 
 export function validateOrder(body){
   if(!body || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId||'')) throw new OrderError('Mã yêu cầu không hợp lệ. Vui lòng tải lại trang.');
@@ -86,14 +118,14 @@ export function buildMessages(order,products){
   return chunks.map((text,index)=>`${text}\n[Phần ${index+1}/${chunks.length}]`);
 }
 
-async function boundedJson(request){
+async function boundedJson(request,limit=MAX_BODY){
   const reader=request.body?.getReader();
   if(!reader) throw new OrderError('Thiếu nội dung yêu cầu.');
   const chunks=[];let size=0;
   while(true){
     const {done,value}=await reader.read();if(done) break;
     size+=value.byteLength;
-    if(size>MAX_BODY){await reader.cancel();throw new OrderError('Yêu cầu quá lớn.',413);}
+    if(size>limit){await reader.cancel();throw new OrderError('Yêu cầu quá lớn.',413);}
     chunks.push(value);
   }
   const bytes=new Uint8Array(size);let offset=0;
@@ -103,6 +135,14 @@ async function boundedJson(request){
 
 async function hash(value){
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+
+async function sameSecret(expected,actual){
+  if(typeof expected!=='string'||typeof actual!=='string'||!expected||!actual) return false;
+  const a=await hash(expected),b=await hash(actual);
+  let diff=a.length^b.length;
+  for(let i=0;i<a.length;i++) diff|=a.charCodeAt(i)^b.charCodeAt(i);
+  return diff===0;
 }
 
 async function zalo(env,method,data){
@@ -145,23 +185,28 @@ export default {
     let response;
     try{
       if(request.method!=='POST') throw new OrderError('Chỉ hỗ trợ POST.',405);
-      if(admin && (!env.ZALO_SETUP_KEY || request.headers.get('Authorization')!==`Bearer ${env.ZALO_SETUP_KEY}`)) throw new OrderError('Không có quyền truy cập.',403);
+      const authHeader=request.headers.get('Authorization')||'';
+      if(path==='/admin/prices'){
+        if(!env.PRICE_SYNC_KEY || !await sameSecret(`Bearer ${env.PRICE_SYNC_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
+      }else if(admin){
+        if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
+      }
       const authPaths=['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete'];
-      if(!['/orders','/orders/history','/feedback','/admin/check','/admin/pair',...authPaths].includes(path)) throw new OrderError('Không tìm thấy.',404);
-      const body=await boundedJson(request);
-      const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:request.headers.get('Authorization')||''};
+      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices',...authPaths].includes(path)) throw new OrderError('Không tìm thấy.',404);
+      const body=await boundedJson(request,path==='/admin/prices'?MAX_PRICE_BODY:MAX_BODY);
+      const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader};
       if(authPaths.includes(path)){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         response=await accounts.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
       }else{
         delete body.accountId;
-        if(path==='/orders/history'||path==='/orders'&&(env.REQUIRE_ACCOUNT_LOGIN==='true'||headers.Authorization)||path==='/feedback'&&headers.Authorization){
+        if(path==='/prices'||path==='/orders/history'||path==='/orders'&&(env.REQUIRE_ACCOUNT_LOGIN==='true'||headers.Authorization)||path==='/feedback'&&headers.Authorization){
           const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
           const auth=await accounts.fetch(new Request('https://internal/auth/me',{method:'POST',headers,body:'{}'}));
           if(!auth.ok){
-            if(auth.status>=500)throw new OrderError('Chưa kiểm tra được tài khoản. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
+            if(auth.status>=500)throw new OrderError(path==='/prices'?'Chưa kiểm tra được tài khoản để tải giá. Vui lòng thử lại sau ít giây.':'Chưa kiểm tra được tài khoản. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
             if(auth.status===429)throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
-            throw new OrderError('Vui lòng đăng nhập tài khoản để tiếp tục.',401);
+            throw new OrderError(path==='/prices'?'Vui lòng đăng nhập tài khoản để xem giá.':'Vui lòng đăng nhập tài khoản để tiếp tục.',401);
           }
           const {profile}=await auth.json();
           body.accountId=profile.id;
@@ -184,6 +229,27 @@ export class OrderReceiver {
     try{
       const path=new URL(request.url).pathname,body=await request.json();
       if(path==='/orders/history') return json(await listHistory(this.state.storage,body));
+      if(path==='/prices'){
+        const record=await this.state.storage.get('prices:current');
+        if(!record?.prices) throw new OrderError('Bảng giá đang được cập nhật. Vui lòng thử lại sau ít giây.',503);
+        return json({ok:true,updatedAt:record.updatedAt,pricesSha256:record.pricesSha256,count:record.count,prices:record.prices});
+      }
+      if(path==='/admin/prices'){
+        const prices=validatePriceMap(body);
+        const pricesSha256=await hash(JSON.stringify(prices));
+        const count=Object.keys(prices).length;
+        const result=await this.state.blockConcurrencyWhile(async()=>{
+          const previous=await this.state.storage.get('prices:current');
+          checkPriceScale(previous?.prices,prices);
+          const priceChanged=previous?.prices
+            ? Object.entries(prices).filter(([id,val])=>Object.hasOwn(previous.prices,id)&&previous.prices[id]!==val).length
+            : 0;
+          const updatedAt=new Date().toISOString();
+          await this.state.storage.put('prices:current',{version:1,updatedAt,pricesSha256,count,prices});
+          return {ok:true,count,pricesSha256,priceChanged,updatedAt};
+        });
+        return json(result);
+      }
       if(path==='/feedback') {
         const feedback=validateFeedback(body),fingerprint=await hash(JSON.stringify(feedback));
         const id='feedback:'+feedback.requestId,active=this.inFlight.get(id);
@@ -243,7 +309,14 @@ export class OrderReceiver {
     if(rate && now-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
     await this.state.storage.put(rateKey,{time:rate && now-rate.time<60000?rate.time:now,count:rate && now-rate.time<60000?rate.count+1:1});
     if(!await this.state.storage.getAlarm()) await this.state.storage.setAlarm(now+DAY);
-    const products=await fetchCatalogue(this.env.CATALOGUE_URL);
+    const rawProducts=await fetchCatalogue(this.env.CATALOGUE_URL);
+    const priceStore=await this.state.storage.get('prices:current');
+    if(!priceStore?.prices && rawProducts.some(p=>p.visible && p.price===undefined)){
+      throw new OrderError('Chưa tải được bảng giá để kiểm tra đơn hàng. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
+    }
+    const products=priceStore?.prices
+      ? rawProducts.map(p=>({...p,price:priceStore.prices[String(p.productId)]??'Liên hệ'}))
+      : rawProducts;
     const messages=buildMessages(order,products),history=historySnapshot(order,products,now);
     await this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now});
     if(history)await this.state.storage.put(history.key,history.record);

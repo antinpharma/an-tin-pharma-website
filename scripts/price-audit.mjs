@@ -21,11 +21,15 @@ export function sourceTime(values, now = new Date()) {
 
 export function buildAudit(before, result, values, catalogue, now = new Date(), previous = {}) {
   const old = new Map(before.map(product => [String(product.productId), product]));
+  const priceChanged = Number.isSafeInteger(result.priceChangedOverride) && result.priceChangedOverride >= 0
+    ? result.priceChangedOverride
+    : result.products.filter(p => old.has(String(p.productId)) && old.get(String(p.productId)).price !== p.price).length;
   return {version: 1, status: 'checked', checkedAt: now.toISOString(), ...sourceTime(values, now),
-    lastChangedAt: result.changes.length ? now.toISOString() : previous.lastChangedAt || null,
+    lastChangedAt: (result.changes.length || priceChanged > 0) ? now.toISOString() : previous.lastChangedAt || null,
     catalogueSha256: createHash('sha256').update(catalogue).digest('hex'),
+    ...(result.pricesSha256 ? {pricesSha256: result.pricesSha256} : {}),
     total: result.products.length, changed: result.changes.length, added: result.added,
-    priceChanged: result.products.filter(p => old.has(String(p.productId)) && old.get(String(p.productId)).price !== p.price).length,
+    priceChanged,
     stockStatusChanged: result.products.filter(p => old.has(String(p.productId)) && old.get(String(p.productId)).availability !== p.availability).length,
     contactPrices: result.uncertain.length, imageFailures: result.imageFailures.length};
 }

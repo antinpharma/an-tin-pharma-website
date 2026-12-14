@@ -17,7 +17,7 @@ window.ANTIN_CONFIG = {
   PRICE_FALLBACKS_VND: { "2986": 21100 },
 
   // Vắng Product ID + MIENNAM trong Check thì hết hàng (xác nhận 15/10/2026).
-  // Chỉ đọc A:C để đối chiếu mã/miền; không lấy giá từ bảng này.
+  // Đọc A:F để đối chiếu mã/miền và phân loại sản phẩm; không lấy giá/tên/hãng từ bảng này.
   AVAILABILITY_CHECK_SHEET_URL: "https://docs.google.com/spreadsheets/d/1CpMm628mW660UZ3FY-fYL9iOaiB-KsddxJZ16XTQPMA/edit",
   AVAILABILITY_CHECK_SHEET_NAME: "Check",
 
@@ -29,5 +29,7 @@ window.ANTIN_CONFIG = {
   ZALO_URL: "https://zalo.me/4421242006656427924",
   // Chỉ bật sau khi Worker đã ghép đúng tài khoản nhận đơn. Không đặt Bot Token ở đây.
   ORDER_API_URL: "https://antin-orders.minhtran123hehe.workers.dev/orders",
+  // Ẩn giá khỏi catalogue công khai; giá chỉ trả về qua Worker khi khách đã đăng nhập tài khoản.
+  PRIVATE_PRICES: true,
   FACEBOOK_URL: "https://www.facebook.com/profile.php?id=61594629503087"
 };

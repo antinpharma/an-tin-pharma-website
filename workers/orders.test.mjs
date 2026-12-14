@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import worker,{OrderReceiver,validateOrder,readCatalogue,buildMessages} from './orders.mjs';
+import worker,{OrderReceiver,validateOrder,readCatalogue,buildMessages,validatePriceMap,checkPriceScale} from './orders.mjs';
 
 const id='e387f966-064c-4fd5-8f6b-85ea1dc21ac6';
 const body=()=>({requestId:id,customer:{name:'Khách thử',phone:'0905561550'},items:[{productId:'1146',quantity:2}]});
@@ -249,4 +249,78 @@ test('token diagnostics reject a link without revealing it and accept URL-encode
     return Response.json({ok:true,result:{id:'123'}});
   });
   assert.equal((await check(new OrderReceiver(state(),{...env,ZALO_BOT_TOKEN:'123:secret+/=',EXPECTED_BOT_ID:'123'}))).status,200);
+});
+
+test('private price store validates auth, format, 1000x guard, and serves prices only to signed-in users',async t=>{
+  const storage=state();
+  const receiver=new OrderReceiver(storage,env);
+  const priceKey='test-price-sync-secret-not-real';
+  const authProfile={id:'acct-1',name:'Khách thử',phone:'0905561550',address:'123 Đường A',ward:'Phường 1',province:'Đà Nẵng'};
+  let signedIn=false;
+  const fullEnv={
+    ...env,
+    ZALO_SETUP_KEY:'other-setup-key',
+    PRICE_SYNC_KEY:priceKey,
+    ACCOUNTS:{idFromName:()=>1,get:()=>({fetch:async()=>signedIn?Response.json({ok:true,profile:authProfile}):Response.json({error:'Vui lòng đăng nhập.'},{status:401})})},
+    ORDERS:{idFromName:()=>1,get:()=>receiver}
+  };
+  // Admin upload rejects missing key, wrong key, and ZALO_SETUP_KEY (least privilege).
+  for(const header of [undefined,'Bearer wrong','Bearer other-setup-key']){
+    const res=await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:header?{Authorization:header}:{},body:JSON.stringify({prices:{'1146':'113.000đ'}})}),fullEnv);
+    assert.equal(res.status,403);
+  }
+  // Customer /prices rejects unauthenticated requests before touching ORDERS.
+  const unauth=await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN},body:'{}'}),fullEnv);
+  assert.equal(unauth.status,401);
+  // Signed-in request before initial seed returns 503.
+  signedIn=true;
+  const beforeSeed=await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer ' + 'a'.repeat(64)},body:'{}'}),fullEnv);
+  assert.equal(beforeSeed.status,503);
+  // Invalid price entries are rejected.
+  for(const bad of [{prices:{}},{prices:{'abc':'10.000đ'}},{prices:{'1146':'10000'}},{prices:{'1146':113000}}]){
+    const res=await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify(bad)}),fullEnv);
+    assert.equal(res.status,400);
+  }
+  // Valid initial seed succeeds with priceChanged = 0.
+  const initialPrices=Object.fromEntries(Array.from({length:12},(_,i)=>[String(1000+i),'100.000đ']));
+  initialPrices['1146']='113.000đ';
+  initialPrices['1505']='Liên hệ';
+  const seedRes=await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify({prices:initialPrices})}),fullEnv);
+  assert.equal(seedRes.status,200);
+  const seedJson=await seedRes.json();
+  assert.equal(seedJson.ok,true);
+  assert.equal(seedJson.count,14);
+  assert.equal(seedJson.priceChanged,0);
+  assert.match(seedJson.pricesSha256,/^[a-f0-9]{64}$/);
+  // 1000x unit shift is rejected with 409 and preserves existing prices.
+  const shifted=Object.fromEntries(Object.keys(initialPrices).map(id=>[id,id==='1505'?'Liên hệ':'100đ']));
+  const shiftRes=await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify({prices:shifted})}),fullEnv);
+  assert.equal(shiftRes.status,409);
+  // Ordinary price update computes exact priceChanged count.
+  const updatedPrices={...initialPrices,'1146':'115.000đ'};
+  const updRes=await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify({prices:updatedPrices})}),fullEnv);
+  assert.equal(updRes.status,200);
+  assert.equal((await updRes.json()).priceChanged,1);
+  // Signed-in customer receives authoritative prices with Cache-Control: no-store.
+  const okPrices=await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer ' + 'a'.repeat(64)},body:'{}'}),fullEnv);
+  assert.equal(okPrices.status,200);
+  assert.equal(okPrices.headers.get('Cache-Control'),'no-store');
+  const okBody=await okPrices.json();
+  assert.equal(okBody.prices['1146'],'115.000đ');
+  assert.equal(okBody.prices['1505'],'Liên hệ');
+  // Orders against a price-free public catalogue use stored private prices, and fail closed if unseeded.
+  const publicOnly=products.map(({price:_,...rest})=>rest);
+  let sentText='';
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url===env.CATALOGUE_URL) return new Response('window.ANTIN_PRODUCTS = '+JSON.stringify(publicOnly)+';');
+    sentText=JSON.parse(options.body).text;
+    return Response.json({ok:true,result:{message_id:'ok'}});
+  });
+  // Unseeded storage fails closed (503) for price-free catalogue.
+  const unseededOrder=await new OrderReceiver(state(),env).fetch(request());
+  assert.equal(unseededOrder.status,503);
+  // Seeded storage uses authoritative private price (2 * 115.000đ = 230.000đ).
+  const seededOrder=await receiver.fetch(request());
+  assert.equal(seededOrder.status,200);
+  assert.match(sentText,/230\.000đ/);
 });

@@ -73,6 +73,7 @@ jobs:
         id: source
         env:
           GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          PRICE_SYNC_KEY: ${{ secrets.PRICE_SYNC_KEY }}
         run: node scripts/sync-prices.mjs
       - name: Commit changed catalogue and cache version
         id: catalogue

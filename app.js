@@ -14,6 +14,10 @@ const GROUPS = window.ANTIN_GROUPS;
 const DEPARTMENTS = window.ANTIN_DEPARTMENTS;
 let CART_STORAGE_KEY = 'antin-cart-v1';
 let cartAccountId=null;
+const PRIVATE_PRICES = CONFIG.PRIVATE_PRICES === true;
+let privatePrices = null;
+let priceState = PRIVATE_PRICES ? 'locked' : 'ready';
+let priceRequestSeq = 0;
 const MAX_QUANTITY = 9999;
 let cart = new Map();
 let orderSending=false;
@@ -58,9 +62,65 @@ function findProduct(key){
 function money(value){
   return value.toLocaleString('vi-VN')+'đ';
 }
+function isSignedIn(){
+  return Boolean(window.AntinAccount?.profile);
+}
+function resolvedPriceText(p){
+  if(!PRIVATE_PRICES) return String(p.price ?? '').trim() || 'Liên hệ';
+  if(!isSignedIn() || priceState!=='ready' || !privatePrices) return null;
+  return privatePrices[String(p.productId)] || 'Liên hệ';
+}
+function priceSummaryFallback(compact=false){
+  if(isSignedIn() && priceState==='loading') return 'Đang tải giá…';
+  if(isSignedIn() && priceState==='error') return 'Chưa tải được giá';
+  return compact ? 'Đăng nhập xem giá' : 'Đăng nhập để xem';
+}
+function priceSlotMarkup(p,compact=false){
+  const resolved=resolvedPriceText(p);
+  if(resolved!==null) return `<div class="price">${esc(resolved)}</div>`;
+  if(isSignedIn() && priceState==='loading') return '<div class="price price-status">Đang tải giá…</div>';
+  if(isSignedIn() && priceState==='error'){
+    return `<button type="button" class="price-locked price-retry" data-price-action="retry">${compact?'Lỗi tải giá · Thử lại':'Chưa tải được giá · Thử lại'}</button>`;
+  }
+  return `<button type="button" class="price-locked" data-price-action="login"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>${compact?'Đăng nhập xem giá':'Đăng nhập để xem giá'}</span></button>`;
+}
+function syncPriceSlots(){
+  document.querySelectorAll('[data-price-key]').forEach(slot=>{
+    const p=findProduct(slot.dataset.priceKey);
+    if(p) slot.innerHTML=priceSlotMarkup(p,slot.dataset.priceCompact==='true');
+  });
+  renderCart();
+}
+async function loadPrivatePrices(){
+  if(!PRIVATE_PRICES) return;
+  const seq=++priceRequestSeq;
+  if(!isSignedIn() || !CONFIG.ORDER_API_URL){
+    privatePrices=null; priceState='locked'; syncPriceSlots(); return;
+  }
+  priceState='loading'; syncPriceSlots();
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+  try{
+    const url=new URL('/prices',CONFIG.ORDER_API_URL).href;
+    const response=await fetch(url,{
+      method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},
+      body:'{}',credentials:'omit',redirect:'error',signal:controller.signal
+    });
+    const data=await response.json().catch(()=>null);
+    if(seq!==priceRequestSeq) return;
+    if(response.status===401){
+      privatePrices=null; priceState='locked'; window.AntinAccount?.expire(); syncPriceSlots(); return;
+    }
+    if(!response.ok || data?.ok!==true || !data.prices || typeof data.prices!=='object') throw new Error();
+    privatePrices=data.prices; priceState='ready'; syncPriceSlots();
+  }catch{
+    if(seq!==priceRequestSeq) return;
+    privatePrices=null; priceState='error'; syncPriceSlots();
+  }finally{clearTimeout(timeout);}
+}
 function unitPrice(p){
   // Only accept an unambiguous whole-dong catalogue price. Never guess a price.
-  const value=String(p.price ?? '').trim();
+  const value=resolvedPriceText(p);
+  if(value===null) return null;
   if(!/^(?:\d+|\d{1,3}(?:\.\d{3})+)\s*(?:đ|₫|VND)$/i.test(value)) return null;
   const number=Number(value.replace(/\D/g,''));
   return Number.isSafeInteger(number) && number>0 && Number.isSafeInteger(number*MAX_QUANTITY) ? number : null;
@@ -146,6 +206,9 @@ function setQuantity(key,quantity){
 }
 function orderText(rows){
   if(!rows.length) return '';
+  if(PRIVATE_PRICES && (!isSignedIn() || priceState!=='ready')){
+    return isSignedIn() ? 'Đang tải bảng giá để tạo danh sách gửi Zalo…' : 'Đăng nhập tài khoản để xem đơn giá và sao chép danh sách gửi Zalo.';
+  }
   const lines=rows.map((row,index)=>{
     const p=row.product, price=unitPrice(p);
     return `${index+1}. ${p.name}${p.productId?` (Mã: ${p.productId})`:''}\n   Số lượng: ${row.quantity} | Đơn giá: ${price===null?'Liên hệ':money(price)} | Thành tiền: ${price===null?'Liên hệ':money(price*row.quantity)}`;
@@ -155,6 +218,7 @@ function orderText(rows){
 }
 function renderCart(refreshItems=true){
   const rows=cartRows(), available=rows.filter(row=>row.product.availability!=='out_of_stock'),selected=available.filter(row=>row.selected), summary=totals(selected), allTotals=totals(rows);
+  const pricesHidden=PRIVATE_PRICES && (!isSignedIn() || priceState!=='ready');
   const active=document.activeElement;
   const focus=refreshItems && active?.closest('#cartItems') ? {key:active.dataset.key,action:active.dataset.cartAction} : null;
   document.getElementById('cartBadge').textContent=allTotals.quantity;
@@ -162,8 +226,8 @@ function renderCart(refreshItems=true){
   document.getElementById('cartBar').hidden=!rows.length;
   document.body.classList.toggle('has-cart',rows.length>0);
   document.getElementById('cartBarCount').textContent=`${rows.length} loại · Số lượng: ${allTotals.quantity}`;
-  document.getElementById('cartBarTotal').textContent=totalLabel(available);
-  document.getElementById('cartBarNote').textContent=rows.length>available.length?`${rows.length-available.length} sản phẩm hết hàng, không cộng vào tạm tính`:allTotals.unknown?`${allTotals.unknown} sản phẩm cần báo giá`:'Đã thêm vào giỏ hàng';
+  document.getElementById('cartBarTotal').textContent=pricesHidden?priceSummaryFallback(true):totalLabel(available);
+  document.getElementById('cartBarNote').textContent=rows.length>available.length?`${rows.length-available.length} sản phẩm hết hàng, không cộng vào tạm tính`:pricesHidden?(isSignedIn()?priceSummaryFallback():'Đăng nhập để xem giá và tạm tính'):allTotals.unknown?`${allTotals.unknown} sản phẩm cần báo giá`:'Đã thêm vào giỏ hàng';
   document.getElementById('cartSubtitle').textContent=`${rows.length} loại sản phẩm trong giỏ hàng`;
   document.getElementById('cartLineCount').textContent=`(${rows.length})`;
   const selectAll=document.getElementById('selectAll');
@@ -182,17 +246,19 @@ function renderCart(refreshItems=true){
         <input class="item-check" type="checkbox" data-cart-action="select" data-key="${esc(row.key)}" aria-label="Chọn ${esc(row.product.name)}" ${row.selected&&row.product.availability!=='out_of_stock'?'checked':''} ${row.product.availability==='out_of_stock'?'disabled':''}>
         <div class="cart-image">${productImage(row.product)}</div>
         <div class="cart-item-info"><h4>${esc(row.product.name)}</h4>
-          <div class="cart-item-price">${esc(row.product.price)}</div>
+          <div class="cart-item-price">${priceSlotMarkup(row.product,true)}</div>
           ${row.product.availability==='out_of_stock'?'<span class="stock-badge">Hết hàng</span>':''}
           <div class="cart-item-bottom">${quantityControl(row.product)}<button class="remove-item" type="button" data-cart-action="remove" data-key="${esc(row.key)}" aria-label="Xoá ${esc(row.product.name)} khỏi giỏ hàng">Xoá</button></div>
-          <small class="line-total">Thành tiền: <b>${unitPrice(row.product)===null?'Liên hệ':money(unitPrice(row.product)*row.quantity)}</b></small>
+          <small class="line-total">Thành tiền: <b>${pricesHidden?esc(priceSummaryFallback()):unitPrice(row.product)===null?'Liên hệ':money(unitPrice(row.product)*row.quantity)}</b></small>
         </div>
       </article>`).join('')}</section>`).join('')
     : '<div class="cart-empty"><span aria-hidden="true">＋</span><h3>Giỏ hàng đang trống</h3><p>Chọn sản phẩm bằng nút + để thêm vào giỏ hàng.</p></div>';
   document.getElementById('selectedLines').textContent=selected.length;
   document.getElementById('selectedQuantity').textContent=summary.quantity;
-  document.getElementById('selectedTotal').textContent=totalLabel(selected);
-  document.getElementById('cartPriceNote').textContent=summary.unknown
+  document.getElementById('selectedTotal').textContent=pricesHidden?priceSummaryFallback():totalLabel(selected);
+  document.getElementById('cartPriceNote').textContent=pricesHidden
+    ? (isSignedIn() ? (priceState==='error' ? 'Chưa tải được bảng giá. Bấm “Thử lại” hoặc tải lại trang.' : 'Đang tải bảng giá từ máy chủ An Tín Pharma.') : 'Đăng nhập tài khoản để xem đơn giá và tạm tính.')
+    : summary.unknown
     ? `Có ${summary.unknown} sản phẩm cần báo giá. Tạm tính chỉ cộng các sản phẩm có giá; liên hệ để xác nhận tổng tiền.`
     : 'Giá được xác nhận khi liên hệ.';
   ['deleteCart','checkoutCart','copyOrder'].forEach(id=>document.getElementById(id).disabled=!selected.length);
@@ -204,7 +270,7 @@ function renderCart(refreshItems=true){
     if(!row) return;
     element.querySelector('.item-check').checked=row.selected&&row.product.availability!=='out_of_stock';
     const price=unitPrice(row.product);
-    element.querySelector('.line-total b').textContent=price===null?'Liên hệ':money(price*row.quantity);
+    element.querySelector('.line-total b').textContent=pricesHidden?priceSummaryFallback():price===null?'Liên hệ':money(price*row.quantity);
   });
   if(focus){
     const replacement=[...document.querySelectorAll('#cartItems [data-cart-action]')].find(el=>el.dataset.key===focus.key && el.dataset.cartAction===focus.action);
@@ -362,6 +428,12 @@ function closeCart(){
 }
 async function copyOrder(){
   if(!window.AntinAccount?.profile){window.AntinAccount?.open('login');return false;}
+  if(PRIVATE_PRICES && priceState!=='ready'){
+    document.getElementById('cartFeedback').textContent=priceState==='error'
+      ? 'Chưa tải được bảng giá. Vui lòng bấm Thử lại trước khi sao chép.'
+      : 'Đang tải bảng giá, vui lòng đợi giây lát rồi thử lại.';
+    return false;
+  }
   const text=orderText(cartRows(true));
   if(!text) return false;
   let copied=false;
@@ -425,7 +497,7 @@ function appendProducts(){
         <span class="product-group-label">${esc(GROUPS.groupFor(p).label)}</span>
       </div>
       ${p.brand?`<div class="meta"><b>Hãng:</b> ${esc(p.brand)}</div>`:''}
-      <div class="price">${esc(p.price)}</div>
+      <div class="price-slot" data-price-key="${esc(productKey(p))}">${priceSlotMarkup(p)}</div>
       <details class="product-details">
         <summary>Thông tin sản phẩm</summary>
         <div class="meta"><b>Phân loại:</b> ${esc(p.category||'Đang cập nhật')}</div>
@@ -591,6 +663,8 @@ document.addEventListener('click',event=>{
   if(action==='increase') setQuantity(key,(cart.get(key)?.quantity||0)+1);
   if(action==='decrease') setQuantity(key,(cart.get(key)?.quantity||0)-1);
   if(action==='remove') setQuantity(key,0);
+  if(button.dataset.priceAction==='login') window.AntinAccount?.open('login');
+  if(button.dataset.priceAction==='retry') void loadPrivatePrices();
   if(button.dataset.contact) contact(findProduct(key)?.name||'',button.dataset.contact);
 });
 document.addEventListener('change',event=>{
@@ -634,7 +708,8 @@ document.getElementById('newOrder').addEventListener('click',()=>{
 document.getElementById('editOrderAccount').addEventListener('click',()=>window.AntinAccount?.open('profile'));
 window.addEventListener('antin-account-changed',event=>{
   const nextId=event.detail?.id||null;
-  if(nextId!==cartAccountId){
+  const switched=nextId!==cartAccountId;
+  if(switched){
     const guestItems=!cartAccountId&&nextId?new Map(cart):null;
     saveCart();
     CART_STORAGE_KEY=nextId?'antin-cart-account:'+nextId:'antin-cart-v1';
@@ -645,7 +720,18 @@ window.addEventListener('antin-account-changed',event=>{
     }
     cartAccountId=nextId;saveCart();
   }
-  resetOrderFeedback();renderCart();syncQuantityControls();
+  resetOrderFeedback();
+  if(PRIVATE_PRICES){
+    if(nextId){
+      if(switched || (!privatePrices && priceState!=='loading')) void loadPrivatePrices();
+      else syncPriceSlots();
+    }else{
+      priceRequestSeq++;privatePrices=null;priceState='locked';syncPriceSlots();
+    }
+  }else{
+    renderCart();
+  }
+  syncQuantityControls();
 });
 document.getElementById('customerName').addEventListener('input',resetOrderFeedback);
 document.getElementById('customerPhone').addEventListener('input',resetOrderFeedback);
@@ -663,6 +749,9 @@ document.getElementById('checkoutCart').addEventListener('click',()=>{
 loadProducts().then(()=>{
   cart=restoreCart();
   renderProducts(); renderCart();
+  window.AntinAccount?.ready.then(()=>{
+    if(PRIVATE_PRICES && isSignedIn() && !privatePrices && priceState!=='loading') void loadPrivatePrices();
+  });
 });
 
 async function showPriceSyncStatus(){
