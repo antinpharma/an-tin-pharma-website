@@ -8,7 +8,7 @@
   "keep_vars": true,
   "observability": { "enabled": false },
   "vars": {
-    "ALLOWED_ORIGIN": "https://antinpharma.github.io",
+    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io",
     "CATALOGUE_URL": "https://antinpharma.github.io/an-tin-pharma-website/catalogue.js",
     "EXPECTED_BOT_ID": "3232808305802016399",
     "REQUIRE_ACCOUNT_LOGIN": "true"

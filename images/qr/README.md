@@ -1,6 +1,6 @@
 # Mã QR An Tín Pharma
 
-Mở trực tiếp: https://antinpharma.github.io/an-tin-pharma-website/
+Mở trực tiếp: https://antinpharma.vn/
 
 - an-tin-pharma-qr-share.png: bản có tên An Tín Pharma, dùng gửi khách hoặc in (1400 × 1740 px, metadata 300 dpi).
 - an-tin-pharma-qr.png: mã QR nền trắng (1200 × 1200 px).

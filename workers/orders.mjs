@@ -137,8 +137,10 @@ export default {
     const path=new URL(request.url).pathname;
     const origin=request.headers.get('Origin');
     const admin=path.startsWith('/admin/');
-    const cors={'Access-Control-Allow-Origin':env.ALLOWED_ORIGIN,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Vary':'Origin'};
-    if(!admin && origin!==env.ALLOWED_ORIGIN) return json({error:'Nguồn yêu cầu không hợp lệ.'},403);
+    const allowedOrigins=String(env.ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
+    const allowedOrigin=origin && allowedOrigins.includes(origin)?origin:'';
+    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Vary':'Origin'};
+    if(!admin && !allowedOrigin) return json({error:'Nguồn yêu cầu không hợp lệ.'},403);
     if(!admin && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors});
     let response;
     try{

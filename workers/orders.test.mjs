@@ -203,6 +203,13 @@ test('requests from other origins and unauthenticated admin calls are rejected b
   const preflight=await worker.fetch(new Request('https://worker.test/orders',{method:'OPTIONS',headers:{Origin:env.ALLOWED_ORIGIN}}),env);
   assert.equal(preflight.status,204);
   assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),env.ALLOWED_ORIGIN);
+  const dualEnv={...env,ALLOWED_ORIGIN:'https://antinpharma.vn, https://antinpharma.github.io'};
+  for(const okOrigin of ['https://antinpharma.vn','https://antinpharma.github.io']){
+    const res=await worker.fetch(new Request('https://worker.test/orders',{method:'OPTIONS',headers:{Origin:okOrigin}}),dualEnv);
+    assert.equal(res.status,204);
+    assert.equal(res.headers.get('Access-Control-Allow-Origin'),okOrigin);
+  }
+  assert.equal((await worker.fetch(new Request('https://worker.test/orders',{method:'OPTIONS',headers:{Origin:'https://antinpharma.vn.evil.test'}}),dualEnv)).status,403);
 });
 
 test('pairing requires the selected bot and exact code in a private chat; cannot replace an owner',async t=>{
