@@ -308,7 +308,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,t
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 
 /* Customer accounts */
-.account-toggle{display:flex;align-items:center;gap:7px;border:1px solid #d8e8df;border-radius:12px;background:#f3faf5;color:#126439;min-height:44px;padding:9px 12px;cursor:pointer;white-space:nowrap;font-weight:600;font-size:13px}
+.account-toggle{display:flex;align-items:center;gap:7px;border:1px solid #d8e8df;border-radius:12px;background:#f3faf5;color:#126439;min-height:44px;max-width:220px;padding:9px 12px;cursor:pointer;white-space:nowrap;font-weight:600;font-size:13px}
+.account-toggle svg{flex-shrink:0}
+.account-toggle span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .account-dialog{padding:0;border:0;border-radius:18px;width:min(500px,calc(100% - 24px));max-height:calc(100dvh - 32px);color:var(--text);box-shadow:0 24px 90px #17281d38;overflow-y:auto}
 .account-dialog::backdrop{background:#15281dcc;backdrop-filter:blur(2px)}
 .account-heading{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:22px 24px 16px;background:#f5faf6;border-bottom:1px solid #e0ece2}
@@ -393,8 +395,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,t
   .card .quantity-control input{flex:1;width:0;font-size:16px}
   .card .actions{gap:6px}
   .card .actions .btn{padding:10px 2px;font-size:11px;min-height:40px}
-  .account-toggle{flex-direction:column;gap:2px;min-width:56px;width:56px;padding:4px;font-size:10px}
-  .account-toggle span{display:inline}
+  .account-toggle{flex-direction:column;gap:2px;width:auto;min-width:58px;max-width:96px;padding:4px 6px;font-size:10px}
+  .account-toggle span{display:block;max-width:100%}
 }
 
 /* Order history and feedback share accessible, responsive dialogs. */

@@ -24,8 +24,10 @@
   const $=id=>document.getElementById(id);
   const report=(message,error=false)=>{feedback.textContent=message;feedback.dataset.error=String(error);if(message&&dialog.open)feedback.scrollIntoView({block:'nearest'});};
   function emit(){
-    $('accountLabel').textContent=profile?'Tài khoản':'Đăng nhập';
-    $('accountToggle').title=profile?'Tài khoản của '+profile.name:'Đăng nhập hoặc đăng ký';
+    const name=profile?.name?.trim()||'';
+    $('accountLabel').textContent=name||'Đăng nhập';
+    $('accountToggle').title=name?'Tài khoản của '+name:'Đăng nhập hoặc đăng ký';
+    $('accountToggle').setAttribute('aria-label',name?'Tài khoản: '+name:'Tài khoản khách hàng');
     window.dispatchEvent(new CustomEvent('antin-account-changed',{detail:profile}));
   }
   function clear(){
