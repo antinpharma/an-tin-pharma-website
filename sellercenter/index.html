@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#ea5a2a">
   <title>An Tín Pharma — Seller Center</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261215-misa-1">
+  <link rel="stylesheet" href="styles.css?v=20261215-stock-rule-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -75,6 +75,10 @@
             <button class="nav-subitem" data-view="products" type="button">
               <span>Danh sách sản phẩm</span>
               <span class="nav-badge" id="navProductsCount">0</span>
+            </button>
+            <button class="nav-subitem" data-view="stock-report" type="button">
+              <span>Báo cáo tồn tổng</span>
+              <span class="nav-badge nav-badge-soft" id="navMismatchCount" hidden>0</span>
             </button>
             <button class="nav-subitem" data-view="editor" type="button">
               <span>Thêm sản phẩm</span>
@@ -236,6 +240,7 @@
                 </div>
               </div>
               <div class="toolbar-right">
+                <button class="btn btn-outline" type="button" data-view-jump="stock-report">📊 Báo cáo tồn tổng</button>
                 <button id="exportCsvBtn" class="btn btn-outline" type="button">↓ Tải xuống CSV</button>
                 <button class="btn btn-outline" type="button" data-view-jump="import">↑ Nhập hàng loạt</button>
                 <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm</button>
@@ -632,6 +637,76 @@
           </div>
         </section>
 
+        <!-- VIEW 5B: STOCK REPORT (BÁO CÁO TỒN TỔNG MISA + BD) -->
+        <section id="view-stock-report" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Báo cáo tồn tổng trang web (MISA + Thuocsi Miền Nam)</h1>
+              <p class="subtitle">Quy tắc tự động: <strong>Tồn kho MISA + Tồn kho Thuocsi Miền Nam (BD) &lt; 10 ⇒ Hết hàng</strong> · <strong>≥ 10 ⇒ Còn hàng</strong> (hiển thị chi tiết từng kho cho từng sản phẩm).</p>
+            </div>
+            <div class="page-head-actions">
+              <button id="reportRefreshBtn" class="btn btn-outline" type="button">↻ Cập nhật tồn mới nhất</button>
+              <button id="reportApplyRuleBtn" class="btn btn-primary" type="button">⚡ Áp dụng Rule (&lt; 10) lên web</button>
+              <button id="reportExportCsvBtn" class="btn btn-outline" type="button">↓ Xuất CSV tồn tổng</button>
+            </div>
+          </div>
+
+          <div class="report-kpi-grid" id="reportKpis"></div>
+
+          <div class="card">
+            <div class="report-toolbar">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="reportSearch" type="search" placeholder="Tìm ID, tên sản phẩm, hãng trong báo cáo tồn tổng…" autocomplete="off">
+              </div>
+              <select id="reportSort" aria-label="Sắp xếp báo cáo tồn tổng">
+                <option value="total_desc" selected>Tổng tồn giảm dần</option>
+                <option value="total_asc">Tổng tồn tăng dần</option>
+                <option value="misa_desc">Tồn MISA giảm dần</option>
+                <option value="bd_desc">Tồn BD giảm dần</option>
+                <option value="name_asc">Tên sản phẩm A → Z</option>
+              </select>
+            </div>
+            <div class="misa-subbar" style="border-top:1px solid var(--line-soft)">
+              <div class="misa-pills" id="reportFilterPills"></div>
+              <span id="reportSyncMeta" class="misa-meta-text"></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-stt">STT</th>
+                    <th class="col-product">Sản phẩm</th>
+                    <th style="min-width:110px;text-align:right">Tồn MISA</th>
+                    <th style="min-width:125px;text-align:right">Tồn BD (MN)</th>
+                    <th style="min-width:210px">Tổng tồn &amp; Chi tiết</th>
+                    <th style="min-width:130px">Quy tắc (≥ 10)</th>
+                    <th style="min-width:130px">Trạng thái web</th>
+                    <th class="col-actions">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="reportTableBody"></tbody>
+              </table>
+            </div>
+            <div class="table-footer">
+              <div id="reportSummary" class="table-summary"></div>
+              <div class="pagination-controls">
+                <label class="page-size-label">
+                  <span>Hiển thị</span>
+                  <select id="reportPageSize">
+                    <option value="30" selected>30</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                  </select>
+                </label>
+                <button id="prevReportPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang trước">‹</button>
+                <span id="reportPageIndicator" class="page-indicator">1 / 1</span>
+                <button id="nextReportPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang sau">›</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- VIEW 5: DRAFTS -->
         <section id="view-drafts" class="view-section" hidden>
           <div class="page-head">
@@ -804,6 +879,6 @@
   <script src="config.js?v=20261215-1"></script>
   <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
   <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
-  <script type="module" src="app.js?v=20261215-misa-1"></script>
+  <script type="module" src="app.js?v=20261215-stock-rule-1"></script>
 </body>
 </html>

@@ -25,6 +25,12 @@ window.ANTIN_CONFIG = {
   DETAIL_SOURCE_SHEET_URL: "https://docs.google.com/spreadsheets/d/1AlreWSLbHiXHGP9BqdMH1WC_wVyEbV3pRREXVuD3r9k/edit",
   DETAIL_SHEET_NAME: "Sheet1",
 
+  // Tồn kho MISA AMIS (TongHop_SKU!A:D) ghép với tồn Thuocsi Miền Nam (BD).
+  // Rule xác nhận 15/12/2026: (Tồn MISA + Tồn BD) < 10 => Hết hàng; >= 10 => Còn hàng.
+  MISA_STOCK_SHEET_URL: "https://docs.google.com/spreadsheets/d/1fxi9eZOEHIfXnhJiXmzj8sBtdUQz-EQMqoOz1P-1_OE/edit",
+  MISA_STOCK_SHEET_NAME: "TongHop_SKU",
+  MIN_TOTAL_STOCK: 10,
+
   // Zalo OA An Tín Pharma, theo mã QR được xác nhận ngày 18/11/2026.
   ZALO_URL: "https://zalo.me/4421242006656427924",
   // Chỉ bật sau khi Worker đã ghép đúng tài khoản nhận đơn. Không đặt Bot Token ở đây.

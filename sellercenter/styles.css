@@ -340,6 +340,52 @@ textarea{resize:vertical;line-height:1.5}
 .misa-price-stack{display:flex;flex-direction:column;gap:2px;font-size:12.5px}
 .misa-price-stack strong{font-size:13px;color:var(--text)}
 
+/* COMBINED STOCK DISPLAY (MISA + BD) & STOCK REPORT */
+.col-stock{min-width:176px}
+.stock-combo{display:flex;flex-direction:column;gap:4px}
+.stock-total-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stock-total-num{font-size:14.5px;font-weight:800;color:var(--green);font-variant-numeric:tabular-nums}
+.stock-total-num.is-low{color:var(--red)}
+.stock-rule-tag{
+  font-size:10.5px;font-weight:750;padding:1px 6px;border-radius:999px;white-space:nowrap;
+  background:var(--green-bg);color:var(--green);
+}
+.stock-rule-tag.is-low{background:var(--red-bg);color:var(--red)}
+.stock-mismatch-tag{
+  font-size:10.5px;font-weight:750;padding:1px 6px;border-radius:999px;white-space:nowrap;
+  background:var(--amber-bg);color:var(--amber-text);border:1px solid #f0cf8c;
+}
+.stock-split-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.stock-chip{
+  display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:6px;
+  font-size:11.5px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.stock-chip b{font-weight:800}
+.stock-chip-misa{background:#edf4ff;color:#1e4d94;border:1px solid #d5e5fd}
+.stock-chip-bd{background:#fff3e8;color:#ad4015;border:1px solid #f7d6bc}
+.stock-chip.is-zero{background:#f3f4f6;color:#7b8792;border-color:#e5e7eb}
+
+.stock-ratio-bar{
+  width:100%;max-width:170px;height:6px;border-radius:999px;background:#ece7e0;overflow:hidden;
+  display:flex;
+}
+.stock-ratio-misa{background:#2d68c4;height:100%}
+.stock-ratio-bd{background:#ea5a2a;height:100%}
+
+.report-kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.report-toolbar{
+  padding:14px 16px;display:grid;grid-template-columns:minmax(220px,1fr) 210px;gap:10px;align-items:center;
+}
+.num-cell{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;font-size:13.5px}
+.num-cell.is-misa{color:#1e4d94}
+.num-cell.is-bd{color:#b34115}
+.num-cell.is-zero{color:#9aa4ad;font-weight:500}
+@media(max-width:1100px){.report-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:640px){
+  .report-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .report-toolbar{grid-template-columns:1fr}
+}
+
 .table-wrap{overflow-x:auto}
 .data-table{width:100%;border-collapse:collapse;font-size:13.5px}
 .data-table th{

@@ -546,8 +546,9 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   }
 
   if (path === '/seller/bootstrap') {
-    const [priceRecord, itemsMap, draftEntries, poolEntries, meta] = await Promise.all([
+    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta] = await Promise.all([
       storage.get('prices:current'),
+      storage.get('stocks:current'),
       getAllSellerItems(storage),
       listPrefix(storage, 'seller:draft:'),
       listPrefix(storage, 'seller:pool:'),
@@ -570,6 +571,9 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       overlayUpdatedAt: meta?.updatedAt || null,
       pricesUpdatedAt: priceRecord?.updatedAt || null,
       sheetPrices: priceRecord?.prices || {},
+      bdStocks: stockRecord?.bdStocks || {},
+      bdStocksUpdatedAt: stockRecord?.updatedAt || null,
+      minTotalStock: 10,
       overrides: itemsMap,
       drafts,
       poolCount: poolEntries.length,

@@ -399,3 +399,53 @@ test('MISA inventory endpoint requires admin auth, parses TongHop_SKU + GiaTon_A
   assert.equal(res2.cached, true);
   assert.equal(fetches, 2);
 });
+
+test('POST /admin/prices stores private bdStocks for /seller/bootstrap without leaking publicly', async () => {
+  const st = makeStorage();
+  const {env} = makeEnv(st);
+
+  // Reject negative or non-integer bdStocks
+  const badStockRes = await worker.fetch(new Request('https://worker.test/admin/prices', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Authorization: 'Bearer sync-secret'},
+    body: JSON.stringify({prices: {'1146': '100.000đ'}, bdStocks: {'1146': -2}}),
+  }), env);
+  assert.equal(badStockRes.status, 400);
+
+  // Accept valid prices + bdStocks
+  const syncRes = await worker.fetch(new Request('https://worker.test/admin/prices', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Authorization: 'Bearer sync-secret'},
+    body: JSON.stringify({
+      prices: {'1146': '100.000đ', '1505': '220.000đ'},
+      bdStocks: {'1146': 3, '1505': 23},
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    }),
+  }), env);
+  assert.equal(syncRes.status, 200);
+  const syncJson = await syncRes.json();
+  assert.equal(syncJson.ok, true);
+  assert.equal(syncJson.bdStockCount, 2);
+
+  // Authenticated Seller Center bootstrap receives bdStocks + minTotalStock = 10
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+  const bootRes = await (await sellerPost(env, '/seller/bootstrap', {}, token)).json();
+  assert.equal(bootRes.ok, true);
+  assert.deepEqual(bootRes.bdStocks, {'1146': 3, '1505': 23});
+  assert.match(bootRes.bdStocksUpdatedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(bootRes.minTotalStock, 10);
+
+  // Public overlay & customer /prices must NEVER expose bdStocks
+  const overlayJson = await (await worker.fetch(new Request('https://worker.test/catalog/overlay', {
+    method: 'GET',
+    headers: {Origin: 'https://antinpharma.vn'},
+  }), env)).json();
+  assert.equal(overlayJson.bdStocks, undefined);
+
+  const custPricesJson = await (await worker.fetch(new Request('https://worker.test/prices', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: '{}',
+  }), env)).json();
+  assert.equal(custPricesJson.bdStocks, undefined);
+});

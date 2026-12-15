@@ -31,6 +31,20 @@ export function validatePriceMap(body){
   return sorted;
 }
 
+export function validateStockMap(raw){
+  if(raw===undefined||raw===null) return null;
+  if(typeof raw!=='object'||Array.isArray(raw)) throw new OrderError('Danh sách tồn kho không hợp lệ.');
+  const entries=Object.entries(raw);
+  if(entries.length>5000) throw new OrderError('Số lượng sản phẩm trong bảng tồn kho vượt giới hạn.');
+  const sorted={};
+  for(const [id,value] of entries.sort(([a],[b])=>a.localeCompare(b))){
+    if(!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw new OrderError(`Mã sản phẩm tồn kho không hợp lệ: ${singleLine(id).slice(0,40)}`);
+    if(typeof value!=='number'||!Number.isInteger(value)||value<0||value>100000000) throw new OrderError(`Số lượng tồn không hợp lệ cho mã ${id}.`);
+    sorted[id]=value;
+  }
+  return sorted;
+}
+
 export function checkPriceScale(previous,next){
   if(!previous || typeof previous!=='object') return;
   let compared=0,unitShift=0;
@@ -306,6 +320,7 @@ export class OrderReceiver {
       }
       if(path==='/admin/prices'){
         const prices=validatePriceMap(body);
+        const bdStocks=validateStockMap(body?.bdStocks);
         const pricesSha256=await hash(JSON.stringify(prices));
         const count=Object.keys(prices).length;
         const result=await this.state.blockConcurrencyWhile(async()=>{
@@ -316,7 +331,10 @@ export class OrderReceiver {
             : 0;
           const updatedAt=new Date().toISOString();
           await this.state.storage.put('prices:current',{version:1,updatedAt,pricesSha256,count,prices});
-          return {ok:true,count,pricesSha256,priceChanged,updatedAt};
+          if(bdStocks){
+            await this.state.storage.put('stocks:current',{version:1,updatedAt,count:Object.keys(bdStocks).length,bdStocks});
+          }
+          return {ok:true,count,pricesSha256,priceChanged,updatedAt,...(bdStocks?{bdStockCount:Object.keys(bdStocks).length}:{})};
         });
         return json(result);
       }

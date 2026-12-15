@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { updatePrices, updateCatalogue, updateAvailability, applyAvailabilityCheck, readProductDetails, updateProductDetails, validatePriceScale, renderUpdate, readWindow, syncPrices, validateAssets } from './sync-prices.mjs';
+import { updatePrices, updateCatalogue, updateAvailability, applyAvailabilityCheck, applyCombinedStockRule, readMisaStocks, readProductDetails, updateProductDetails, validatePriceScale, renderUpdate, readWindow, syncPrices, validateAssets } from './sync-prices.mjs';
 import { syncImages, imageSources } from './sync-images.mjs';
 import sharp from 'sharp';
 
@@ -399,4 +399,44 @@ test('PRIVATE_PRICES pushes prices to Worker, strips price from public catalogue
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('combined MISA + Thuocsi Miền Nam (BD) stock rule: total < 10 is out_of_stock, >= 10 is in_stock, private bdStocks pushed without leaking to catalogue.js', () => {
+  const dsValues = [
+    ['Update: 11h 15/12'],
+    ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng'],
+    [1146, 'MIENNAM', 'Klenzit', 'Glenmark', 'Thuốc kê đơn', 113, 3],   // BD=3 + MISA=6 => 9 (< 10 => out_of_stock)
+    [1505, 'MIENNAM', 'Nexium', 'Astra', 'Thuốc kê đơn', 322, 23],     // BD=23 + MISA=17 => 40 (>= 10 => in_stock)
+    [2001, 'MIENNAM', 'OnlyMisa', 'DHG', 'Thuốc kê đơn', 50, 0],       // BD=0 + MISA=10 => 10 (>= 10 => in_stock)
+    [2002, 'MIENNAM', 'Exact10', 'DHG', 'Thuốc kê đơn', 50, 4],        // BD=4 + MISA=6 => 10 (>= 10 => in_stock)
+  ];
+  const checkValues = [
+    ['', 'Update: 11h 15/12'],
+    ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'],
+    ['', 1146, 'MIENNAM', '', '', 'Thuốc kê đơn'],
+    ['', 1505, 'MIENNAM', '', '', 'Thuốc kê đơn'],
+    ['', 2002, 'MIENNAM', '', '', 'Thuốc kê đơn'],
+    // 2001 intentionally absent from Check Daily -> BD = 0, but MISA = 10 still keeps it in_stock!
+  ];
+  const misaValues = [
+    ['Mã hàng', 'Tên hàng', 'ĐVT', 'SL tồn (API)'],
+    ['1146', 'Klenzit', 'Tuýp', 6],
+    ['1505', 'Nexium', 'Hộp', 17],
+    ['2001', 'OnlyMisa', 'Hộp', '10'],
+    ['2002', 'Exact10', 'Hộp', 6],
+  ];
+  const list = [
+    { productId: '1146', name: 'Klenzit', visible: true },
+    { productId: '1505', name: 'Nexium', visible: true },
+    { productId: '2001', name: 'OnlyMisa', visible: true },
+    { productId: '2002', name: 'Exact10', visible: true },
+  ];
+  const { products: out, bdStocks } = applyCombinedStockRule(list, dsValues, checkValues, misaValues, 10);
+  assert.equal(out.find(p => p.productId === '1146').availability, 'out_of_stock'); // 6 + 3 = 9 < 10
+  assert.equal(out.find(p => p.productId === '1505').availability, 'in_stock');     // 17 + 23 = 40 >= 10
+  assert.equal(out.find(p => p.productId === '2001').availability, 'in_stock');     // 10 + 0 = 10 >= 10
+  assert.equal(out.find(p => p.productId === '2002').availability, 'in_stock');     // 6 + 4 = 10 >= 10
+  assert.deepEqual(bdStocks, { '1146': 3, '1505': 23, '2001': 0, '2002': 4 });
+  assert.doesNotMatch(JSON.stringify(out), /bdStocks|misaStock/);
+  assert.equal(readMisaStocks(misaValues).get('1505'), 17);
 });

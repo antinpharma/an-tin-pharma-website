@@ -96,6 +96,89 @@ export function updateCatalogue(products,values,multiplier,fallbacks={}){
   return {...priced,changes,added};
 }
 
+export function readBdStocks(values, checkValues = null) {
+  const headers = values?.[1] || [];
+  const idCol = headers.indexOf('product_id'), regionCol = headers.indexOf('sales_region_code');
+  if (idCol < 0 || regionCol < 0) throw new Error('Missing stock matching headers.');
+  const rawById = new Map();
+  if (headers[6] === 'Tồn khả dụng') {
+    for (const row of values.slice(2)) {
+      if (row[regionCol] !== 'MIENNAM') continue;
+      const id = String(row[idCol] ?? '').trim(), raw = row[6];
+      const valid = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0;
+      if (!rawById.has(id)) rawById.set(id, new Set());
+      rawById.get(id).add(valid ? Math.round(raw) : null);
+    }
+  }
+  let presentInCheck = null;
+  if (Array.isArray(checkValues)) {
+    const chHeaders = checkValues?.[1]?.slice(0, 6) || [];
+    const chIdCol = chHeaders.indexOf('product_id'), chRegionCol = chHeaders.indexOf('sales_region_code');
+    if (chIdCol >= 0 && chRegionCol >= 0) {
+      presentInCheck = new Set();
+      for (const row of checkValues.slice(2)) {
+        if (row[chRegionCol] !== 'MIENNAM') continue;
+        const id = String(row[chIdCol] ?? '').trim();
+        if (id) presentInCheck.add(id);
+      }
+    }
+  }
+  const stocks = new Map();
+  for (const [id, candidates] of rawById) {
+    const val = candidates.size === 1 ? [...candidates][0] : null;
+    if (presentInCheck && !presentInCheck.has(id)) stocks.set(id, 0);
+    else if (val !== null) stocks.set(id, val);
+  }
+  return { stocks, presentInCheck };
+}
+
+export function readMisaStocks(values) {
+  const headers = values?.[0]?.map(h => String(h ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').trim().toLowerCase());
+  if (!Array.isArray(headers)) throw new Error('Expected MISA stock headers in row 1. Catalogue was not changed.');
+  const codeCol = headers.findIndex(h => /^ma hang$/.test(h));
+  const stockCol = headers.findIndex(h => /^sl ton/.test(h));
+  if (codeCol < 0 || stockCol < 0) {
+    throw new Error('Expected Mã hàng and SL tồn headers in MISA TongHop_SKU row 1. Catalogue was not changed.');
+  }
+  const stocks = new Map();
+  for (const row of values.slice(1)) {
+    const id = String(row[codeCol] ?? '').trim();
+    if (!id) continue;
+    const raw = row[stockCol];
+    let qty = 0;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      qty = Math.max(0, Math.round(raw));
+    } else if (typeof raw === 'string' && raw.trim()) {
+      const txt = raw.trim();
+      if (/^#(?:REF!|N\/A|VALUE!|ERROR!|DIV\/0!|NAME\?|NUM!|SPILL!)/.test(txt)) {
+        throw new Error(`Sheet error in MISA stock for product ${id}. Catalogue was not changed.`);
+      }
+      const cleaned = txt.replace(/\./g, '').replace(',', '.');
+      const parsed = Number(cleaned);
+      qty = Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0;
+    }
+    stocks.set(id, qty);
+  }
+  if (!stocks.size) throw new Error('No MISA stock rows found. Catalogue was not changed.');
+  return stocks;
+}
+
+export function applyCombinedStockRule(products, dataSanValues, checkValues, misaValues, minTotalStock = 10) {
+  const threshold = Number.isInteger(minTotalStock) && minTotalStock > 0 ? minTotalStock : 10;
+  const { stocks: bdMap } = readBdStocks(dataSanValues, checkValues);
+  const misaMap = readMisaStocks(misaValues);
+  const bdStocks = {};
+  const updated = products.map(product => {
+    const id = String(product.productId);
+    const bd = bdMap.has(id) ? bdMap.get(id) : 0;
+    const misa = misaMap.has(id) ? misaMap.get(id) : 0;
+    bdStocks[id] = bd;
+    const total = misa + bd;
+    return { ...product, availability: total < threshold ? 'out_of_stock' : 'in_stock' };
+  });
+  return { products: updated, bdStocks };
+}
+
 export function updateAvailability(products,values){
   const headers=values?.[1]||[];
   const idCol=headers.indexOf('product_id'),regionCol=headers.indexOf('sales_region_code');
@@ -238,6 +321,10 @@ export async function fetchAvailabilityCheckValues(config, token, fetchImpl = fe
   return fetchSheetValues(config.AVAILABILITY_CHECK_SHEET_URL, config.AVAILABILITY_CHECK_SHEET_NAME, 'F', token, fetchImpl);
 }
 
+export async function fetchMisaStockValues(config, token, fetchImpl = fetch) {
+  return fetchSheetValues(config.MISA_STOCK_SHEET_URL, config.MISA_STOCK_SHEET_NAME || 'TongHop_SKU', 'D', token, fetchImpl);
+}
+
 export function renderUpdate(source, html, result) {
   if (!result.changes.length) return { catalogue: source, html };
   const catalogue = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(result.products) + ';\n';
@@ -264,12 +351,16 @@ export function stripPublicPrices(products) {
   return products.map(({ price: _omitted, ...rest }) => rest);
 }
 
-export async function pushPrivatePrices(prices, { url, syncKey, fetchImpl = fetch, sleep = delay } = {}) {
+export async function pushPrivatePrices(prices, { url, syncKey, bdStocks = null, fetchImpl = fetch, sleep = delay } = {}) {
   if (!syncKey || typeof syncKey !== 'string') throw new Error('Missing PRICE_SYNC_KEY. Private prices were not updated.');
   if (!url) throw new Error('Missing private price endpoint URL.');
   const expectedCount = Object.keys(prices || {}).length;
   if (!expectedCount) throw new Error('Price map is empty.');
-  const payload = JSON.stringify({ prices });
+  const payloadObj = { prices };
+  if (bdStocks && typeof bdStocks === 'object' && Object.keys(bdStocks).length) {
+    payloadObj.bdStocks = bdStocks;
+  }
+  const payload = JSON.stringify(payloadObj);
   for (let attempt = 0; attempt < 3; attempt++) {
     let response;
     try {
@@ -308,13 +399,22 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
   for (const text of [source, configSource, app]) new Script(text);
   const config = readWindow(configSource, 'ANTIN_CONFIG');
   const products = readWindow(source, 'ANTIN_PRODUCTS');
-  const [values, detailValues, checkValues] = await Promise.all([
+  const [values, detailValues, checkValues, misaValues] = await Promise.all([
     fetchPriceValues(config, token, fetchImpl), fetchDetailValues(config, token, fetchImpl),
     fetchAvailabilityCheckValues(config, token, fetchImpl),
+    config.MISA_STOCK_SHEET_URL ? fetchMisaStockValues(config, token, fetchImpl) : Promise.resolve(null),
   ]);
   const details = readProductDetails(detailValues);
   const result = updateCatalogue(products, values, config.PRICE_MULTIPLIER, config.PRICE_FALLBACKS_VND);
   result.products = applyAvailabilityCheck(result.products, checkValues);
+  let bdStocks = null;
+  if (misaValues) {
+    const combined = applyCombinedStockRule(result.products, values, checkValues, misaValues, config.MIN_TOTAL_STOCK ?? 10);
+    result.products = combined.products;
+    bdStocks = combined.bdStocks;
+  } else {
+    bdStocks = Object.fromEntries(readBdStocks(values, checkValues).stocks);
+  }
   validatePriceScale(products, result.products);
   result.products = updateProductDetails(result.products, details);
   const imageValues = [[], ['product_id','sales_region_code','link ảnh URL'],
@@ -327,7 +427,7 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
     if (!config.ORDER_API_URL) throw new Error('Missing ORDER_API_URL for private price sync.');
     const priceMap = Object.fromEntries(result.products.map(p => [String(p.productId), p.price]));
     const pushUrl = new URL('/admin/prices', config.ORDER_API_URL).href;
-    const pushed = await pushPrivatePrices(priceMap, { url: pushUrl, syncKey: priceSyncKey, fetchImpl });
+    const pushed = await pushPrivatePrices(priceMap, { url: pushUrl, syncKey: priceSyncKey, bdStocks, fetchImpl });
     result.priceChangedOverride = pushed.priceChanged;
     result.pricesSha256 = pushed.pricesSha256;
     result.products = stripPublicPrices(result.products);
