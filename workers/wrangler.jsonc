@@ -8,10 +8,11 @@
   "keep_vars": true,
   "observability": { "enabled": false },
   "vars": {
-    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io",
+    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io,https://sellercenter.antinpharma.vn,https://sellercenter-antin.pages.dev",
     "CATALOGUE_URL": "https://antinpharma.vn/catalogue.js",
     "EXPECTED_BOT_ID": "3232808305802016399",
-    "REQUIRE_ACCOUNT_LOGIN": "true"
+    "REQUIRE_ACCOUNT_LOGIN": "true",
+    "SELLER_ADMIN_USER": "antinpharma"
   },
   "durable_objects": {
     "bindings": [{ "name": "ORDERS", "class_name": "OrderReceiver" },{ "name": "ACCOUNTS", "class_name": "CustomerAccounts" }]

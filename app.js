@@ -20,6 +20,7 @@ let priceState = PRIVATE_PRICES ? 'locked' : 'ready';
 let priceRequestSeq = 0;
 const MAX_QUANTITY = 9999;
 let cart = new Map();
+let cartTouched = false;
 let orderSending=false;
 let orderSubmitted=false;
 let memoryOrderAttempt=null;
@@ -135,6 +136,7 @@ function restoreCart(){
   }catch{ return new Map(); }
 }
 function saveCart(){
+  cartTouched=true;
   try{
     localStorage.setItem(CART_STORAGE_KEY,JSON.stringify([...cart].map(([key,item])=>({key,...item}))));
   }catch{
@@ -540,8 +542,76 @@ function contact(name,channel){
   }
   alert(`Kênh ${channel} chưa được cấu hình. Sản phẩm đang hỏi: “${name}”.`);
 }
+function applyCatalogOverlay(baseList,overlayItems){
+  if(!overlayItems || typeof overlayItems!=='object') return baseList;
+  const seen=new Set();
+  const merged=baseList.map(base=>{
+    const id=String(base.productId);
+    seen.add(id);
+    const over=overlayItems[id];
+    if(!over) return base;
+    const next={...base};
+    if(over.visible!==undefined) next.visible=over.visible!==false;
+    if((over.mode==='custom'||over.stockMode==='manual')&&over.availability) next.availability=over.availability;
+    for(const field of ['name','brand','category','spec','active','indication']){
+      if(over[field]) next[field]=over[field];
+    }
+    if(over.image){
+      if(over.image!==base.image){
+        next.image=over.image;
+        next.imageThumb=over.imageThumb||'';
+        next.imageRetina=over.imageRetina||'';
+      }else{
+        if(over.imageThumb) next.imageThumb=over.imageThumb;
+        if(over.imageRetina) next.imageRetina=over.imageRetina;
+      }
+    }
+    if(over.group) next.group=over.group;
+    if(Array.isArray(over.departments)&&over.departments.length) next.departments=over.departments;
+    return next;
+  });
+  const custom=[];
+  for(const over of Object.values(overlayItems)){
+    const id=String(over?.productId||'');
+    if(!id||seen.has(id)||over.mode!=='custom') continue;
+    const item={
+      productId:id,
+      name:over.name||'Đang cập nhật',
+      brand:over.brand||'',
+      category:over.category||'Khác',
+      spec:over.spec||'',
+      active:over.active||'',
+      indication:over.indication||'',
+      image:over.image||'',
+      imageThumb:over.imageThumb||'',
+      imageRetina:over.imageRetina||'',
+      visible:over.visible!==false,
+      availability:over.availability||'in_stock',
+    };
+    if(over.group) item.group=over.group;
+    if(Array.isArray(over.departments)&&over.departments.length) item.departments=over.departments;
+    custom.push(item);
+  }
+  custom.sort((a,b)=>(overlayItems[b.productId]?.updatedAt||'').localeCompare(overlayItems[a.productId]?.updatedAt||''));
+  return [...custom,...merged];
+}
+async function loadCatalogOverlay(){
+  if(!CONFIG.ORDER_API_URL) return;
+  try{
+    const url=new URL('/catalog/overlay',CONFIG.ORDER_API_URL).href;
+    const res=await fetch(url,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
+    if(!res.ok) return;
+    const data=await res.json();
+    if(data?.ok!==true || !data.items || typeof data.items!=='object' || !Object.keys(data.items).length) return;
+    const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
+    products=applyCatalogOverlay(base,data.items);
+    if(!cartTouched) cart=restoreCart();
+    rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
+    renderProducts(); renderCart();
+  }catch{ /* Keep base catalogue.js intact when overlay is unreachable. */ }
+}
 async function loadProducts(){
-  // Only read the catalogue mirrored by the authenticated sync workflow.
+  // Only read the catalogue mirrored by the authenticated sync workflow, then layer Seller Center updates.
   products=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
   rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
 }
@@ -756,6 +826,7 @@ document.getElementById('checkoutCart').addEventListener('click',()=>{
 loadProducts().then(()=>{
   cart=restoreCart();
   renderProducts(); renderCart();
+  void loadCatalogOverlay();
   window.AntinAccount?.ready.then(()=>{
     if(PRIVATE_PRICES && isSignedIn() && !privatePrices && priceState!=='loading') void loadPrivatePrices();
   });

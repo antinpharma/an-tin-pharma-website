@@ -1,0 +1,350 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker, {OrderReceiver} from './orders.mjs';
+import {
+  validateProductId, formatPriceVnd, sanitizeImageUrl, detectImageType,
+  toPublicOverlayItem, mergePricesWithSeller, mergeCatalogueWithSeller,
+} from './seller.mjs';
+
+function makeStorage(initial = []) {
+  const data = new Map(initial);
+  let alarm = null;
+  let queue = Promise.resolve();
+  return {
+    data,
+    storage: {
+      get: async key => data.get(key),
+      put: async (key, value) => { data.set(key, value); },
+      delete: async keys => {
+        if (Array.isArray(keys)) { for (const k of keys) data.delete(k); }
+        else data.delete(keys);
+      },
+      list: async ({prefix = '', limit = 500, startAfter} = {}) => {
+        const sorted = [...data.entries()]
+          .filter(([k]) => k.startsWith(prefix) && (!startAfter || k > startAfter))
+          .sort(([a], [b]) => a.localeCompare(b))
+          .slice(0, limit);
+        return new Map(sorted);
+      },
+      getAlarm: async () => alarm,
+      setAlarm: async value => { alarm = value; },
+    },
+    blockConcurrencyWhile: fn => {
+      const result = queue.then(fn);
+      queue = result.catch(() => {});
+      return result;
+    },
+  };
+}
+
+const baseCatalogue = [
+  {productId: '1146', name: 'Klenzit-C Gel', brand: 'Glenmark', category: 'Thuốc kê đơn', spec: 'Tuýp 15g', active: 'Adapalene', indication: 'Mụn', image: 'images/sheet/a.webp', imageThumb: 'images/sheet/at.webp', visible: true, availability: 'in_stock'},
+  {productId: '1505', name: 'Nexium Mups 40mg', brand: 'Astrazeneca', category: 'Thuốc kê đơn', spec: 'H/14v', active: 'Esomeprazole', indication: 'GERD', image: 'images/sheet/b.webp', visible: true, availability: 'out_of_stock'},
+];
+
+const validWebpBytes = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00,
+  0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+]);
+
+function makeEnv(stateObj, extra = {}) {
+  const receiver = new OrderReceiver(stateObj, {
+    ZALO_BOT_TOKEN: '123:test-token',
+    CATALOGUE_URL: 'https://catalogue.test/catalogue.js',
+    ALLOWED_ORIGIN: 'https://antinpharma.vn,https://sellercenter.antinpharma.vn',
+    SELLER_ADMIN_USER: 'antinpharma',
+    SELLER_ADMIN_PASSWORD: 'SuperSecretPassword123',
+    PRICE_SYNC_KEY: 'sync-secret',
+    ...extra,
+  });
+  return {
+    receiver,
+    env: {
+      ZALO_BOT_TOKEN: '123:test-token',
+      CATALOGUE_URL: 'https://catalogue.test/catalogue.js',
+      ALLOWED_ORIGIN: 'https://antinpharma.vn,https://sellercenter.antinpharma.vn',
+      SELLER_ADMIN_USER: 'antinpharma',
+      SELLER_ADMIN_PASSWORD: 'SuperSecretPassword123',
+      PRICE_SYNC_KEY: 'sync-secret',
+      ...extra,
+      ORDERS: {
+        idFromName: () => 'singleton',
+        get: () => receiver,
+      },
+      ACCOUNTS: {
+        idFromName: () => 'accounts',
+        get: () => ({
+          fetch: async () => Response.json({ok: true, profile: {id: 'cust-1', name: 'Khách hàng', phone: '0905561550', address: '123 Lê Lợi', ward: 'Bến Nghé', province: 'TP.HCM'}}),
+        }),
+      },
+    },
+  };
+}
+
+const sellerPost = (env, path, body = {}, token = '', origin = 'https://sellercenter.antinpharma.vn') =>
+  worker.fetch(new Request(`https://worker.test${path}`, {
+    method: 'POST',
+    headers: {
+      Origin: origin,
+      'Content-Type': 'application/json',
+      'CF-Connecting-IP': '1.2.3.4',
+      ...(token ? {Authorization: `Bearer ${token}`} : {}),
+    },
+    body: JSON.stringify(body),
+  }), env);
+
+test('validation helpers normalize IDs, prices, image URLs and image magic bytes', () => {
+  assert.equal(validateProductId('  AT-1001 '), 'AT-1001');
+  assert.equal(validateProductId('3091'), '3091');
+  assert.throws(() => validateProductId('../bad'));
+  assert.throws(() => validateProductId(''));
+
+  assert.equal(formatPriceVnd(185000), '185.000đ');
+  assert.equal(formatPriceVnd('185.000đ'), '185.000đ');
+  assert.equal(formatPriceVnd('185,000 VND'), '185.000đ');
+  assert.equal(formatPriceVnd('Liên hệ'), 'Liên hệ');
+  assert.equal(formatPriceVnd('lien he'), 'Liên hệ');
+  assert.throws(() => formatPriceVnd(-500));
+  assert.throws(() => formatPriceVnd('abc'));
+
+  assert.equal(sanitizeImageUrl('https://cdn-gcs.thuocsi.vn/img/a.png'), 'https://cdn-gcs.thuocsi.vn/img/a.png');
+  assert.equal(sanitizeImageUrl('/media/0123456789abcdef01234567.webp'), '/media/0123456789abcdef01234567.webp');
+  assert.equal(sanitizeImageUrl('images/sheet/abc.webp'), 'images/sheet/abc.webp');
+  assert.throws(() => sanitizeImageUrl('javascript:alert(1)'));
+  assert.throws(() => sanitizeImageUrl('http://insecure.test/a.jpg'));
+  assert.throws(() => sanitizeImageUrl('images/../secret.txt'));
+
+  assert.deepEqual(detectImageType(validWebpBytes), {ext: 'webp', mime: 'image/webp'});
+  assert.throws(() => detectImageType(new TextEncoder().encode('<svg onload=alert(1)></svg>')));
+});
+
+test('seller auth enforces credentials, rate limit, password rotation and logout', async () => {
+  // Fail-closed if SELLER_ADMIN_PASSWORD not configured
+  const unconfigured = makeEnv(makeStorage(), {SELLER_ADMIN_PASSWORD: ''});
+  assert.equal((await sellerPost(unconfigured.env, '/seller/login', {username: 'antinpharma', password: 'abc'})).status, 503);
+
+  const st = makeStorage();
+  const {env} = makeEnv(st);
+
+  // Disallowed origin blocked
+  const badOrigin = await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'}, '', 'https://evil.test');
+  assert.equal(badOrigin.status, 403);
+
+  // Unauthenticated access rejected
+  assert.equal((await sellerPost(env, '/seller/bootstrap', {})).status, 401);
+
+  // Wrong password 8 times triggers 429
+  for (let i = 0; i < 8; i++) {
+    const r = await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'wrong'});
+    assert.equal(r.status, 401);
+  }
+  assert.equal((await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).status, 429);
+
+  // Clear rate limit, login twice to test session revocation on password change
+  st.data.clear();
+  const login1 = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+  const login2 = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+  assert.equal(login1.ok, true);
+  assert.match(login1.token, /^[a-f0-9]{64}$/);
+
+  assert.equal((await sellerPost(env, '/seller/me', {}, login1.token)).status, 200);
+  // Change password using session 1 -> revokes session 2
+  const pwdChange = await sellerPost(env, '/seller/password', {currentPassword: 'SuperSecretPassword123', newPassword: 'NewStrongPassword456'}, login1.token);
+  assert.equal(pwdChange.status, 200);
+  assert.equal((await sellerPost(env, '/seller/me', {}, login2.token)).status, 401);
+  assert.equal((await sellerPost(env, '/seller/me', {}, login1.token)).status, 200);
+
+  // Old password no longer works; new password works
+  assert.equal((await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).status, 401);
+  assert.equal((await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'NewStrongPassword456'})).status, 200);
+
+  // Logout invalidates session 1
+  assert.equal((await sellerPost(env, '/seller/logout', {}, login1.token)).status, 200);
+  assert.equal((await sellerPost(env, '/seller/me', {}, login1.token)).status, 401);
+});
+
+test('public overlay never exposes private prices or internal notes; prices and orders merge realtime', async t => {
+  const sentMessages = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://catalogue.test/catalogue.js') {
+      return new Response('window.ANTIN_PRODUCTS = ' + JSON.stringify(baseCatalogue) + ';');
+    }
+    sentMessages.push(JSON.parse(options.body));
+    return Response.json({ok: true, result: {message_id: 'msg-1'}});
+  });
+
+  const st = makeStorage([
+    ['owner', 'owner-chat'],
+    ['prices:current', {version: 1, updatedAt: '2026-12-14T10:00:00.000Z', pricesSha256: 'a'.repeat(64), count: 2, prices: {'1146': '100.000đ', '1505': '220.000đ'}}],
+  ]);
+  const {env} = makeEnv(st);
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+
+  // 1. Add a custom product with price, note, group and department
+  const saveCustom = await sellerPost(env, '/seller/product/save', {
+    productId: 'AT-9001',
+    mode: 'custom',
+    name: 'Vitamin C 500mg An Tín',
+    brand: 'DHG Pharma',
+    category: 'Thực phẩm chức năng',
+    spec: 'Hộp 100 viên',
+    price: 95000,
+    availability: 'in_stock',
+    visible: true,
+    active: 'Acid ascorbic 500mg',
+    indication: 'Bổ sung vitamin C',
+    group: 'supp-vitamins',
+    departments: ['nutrition'],
+    note: 'Giá nhập kho nội bộ 65k - bí mật',
+  }, token);
+  assert.equal(saveCustom.status, 200);
+
+  // 2. Override 1146: change price manually & hide it (Ngưng bán)
+  const hide1146 = await sellerPost(env, '/seller/product/save', {
+    productId: '1146',
+    mode: 'override',
+    visible: false,
+    priceMode: 'manual',
+    price: '125.000đ',
+    note: 'Tạm ẩn để kiểm hàng',
+  }, token);
+  assert.equal(hide1146.status, 200);
+
+  // 3. Override 1505: turn out_of_stock from Sheet back to in_stock manually with manual price
+  const open1505 = await sellerPost(env, '/seller/product/save', {
+    productId: '1505',
+    mode: 'override',
+    visible: true,
+    stockMode: 'manual',
+    availability: 'in_stock',
+    priceMode: 'manual',
+    price: 235000,
+  }, token);
+  assert.equal(open1505.status, 200);
+
+  // Verify public GET /catalog/overlay has NO prices and NO internal notes!
+  const overlayRes = await worker.fetch(new Request('https://worker.test/catalog/overlay', {method: 'GET'}), env);
+  assert.equal(overlayRes.status, 200);
+  const overlay = await overlayRes.json();
+  assert.equal(overlay.ok, true);
+  assert.equal(overlay.items['AT-9001'].name, 'Vitamin C 500mg An Tín');
+  assert.equal(overlay.items['AT-9001'].price, undefined);
+  assert.equal(overlay.items['AT-9001'].note, undefined);
+  assert.equal(overlay.items['1146'].visible, false);
+  assert.equal(overlay.items['1146'].price, undefined);
+  assert.equal(overlay.items['1505'].availability, 'in_stock');
+
+  // Verify authenticated POST /prices merges Sheet + Seller overrides + Custom product
+  const pricesRes = await worker.fetch(new Request('https://worker.test/prices', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: '{}',
+  }), env);
+  assert.equal(pricesRes.status, 200);
+  const pricesData = await pricesRes.json();
+  assert.equal(pricesData.prices['AT-9001'], '95.000đ');
+  assert.equal(pricesData.prices['1146'], '125.000đ');
+  assert.equal(pricesData.prices['1505'], '235.000đ');
+
+  // Verify hidden product 1146 is rejected by POST /orders (409)
+  const orderHidden = await worker.fetch(new Request('https://worker.test/orders', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: JSON.stringify({requestId: 'e387f966-064c-4fd5-8f6b-85ea1dc21ac6', customer: {name: 'Khách', phone: '0905561550'}, items: [{productId: '1146', quantity: 1}]}),
+  }), env);
+  assert.equal(orderHidden.status, 409);
+
+  // Verify custom AT-9001 + manually restocked 1505 succeed in POST /orders with Seller Center prices!
+  const orderOk = await worker.fetch(new Request('https://worker.test/orders', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: JSON.stringify({
+      requestId: 'a387f966-064c-4fd5-8f6b-85ea1dc21ac7',
+      customer: {name: 'Khách', phone: '0905561550'},
+      items: [{productId: 'AT-9001', quantity: 2}, {productId: '1505', quantity: 1}],
+    }),
+  }), env);
+  assert.equal(orderOk.status, 200);
+  assert.equal(sentMessages.length, 1);
+  assert.match(sentMessages[0].text, /Vitamin C 500mg An Tín/);
+  assert.match(sentMessages[0].text, /190\.000đ/);
+  assert.match(sentMessages[0].text, /235\.000đ/);
+  assert.match(sentMessages[0].text, /425\.000đ/);
+
+  // Verify /seller/orders returns the recorded order history
+  const ordersRes = await (await sellerPost(env, '/seller/orders', {}, token)).json();
+  assert.equal(ordersRes.ok, true);
+  assert.equal(ordersRes.orders.length, 1);
+  assert.equal(ordersRes.orders[0].requestId, 'a387f966-064c-4fd5-8f6b-85ea1dc21ac7');
+
+  // Verify /seller/product/reset restores 1505 back to Sheet price (220.000đ)
+  await sellerPost(env, '/seller/product/reset', {productId: '1505'}, token);
+  const pricesAfterReset = await (await worker.fetch(new Request('https://worker.test/prices', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: '{}',
+  }), env)).json();
+  assert.equal(pricesAfterReset.prices['1505'], '220.000đ');
+});
+
+test('media upload, bulk actions, drafts and reference pool search work end-to-end', async () => {
+  const st = makeStorage([
+    ['prices:current', {version: 1, updatedAt: '2026-12-14T10:00:00.000Z', pricesSha256: 'a'.repeat(64), count: 2, prices: {'1146': '100.000đ', '1505': 'Liên hệ'}}],
+  ]);
+  const {env} = makeEnv(st);
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+
+  // Media upload
+  const b64 = Buffer.from(validWebpBytes).toString('base64');
+  const upload = await (await sellerPost(env, '/seller/media/upload', {dataBase64: `data:image/webp;base64,${b64}`}, token)).json();
+  assert.equal(upload.ok, true);
+  assert.match(upload.path, /^\/media\/[a-f0-9]{24}\.webp$/);
+  assert.equal(upload.url, `https://worker.test${upload.path}`);
+
+  // Fetch uploaded media publicly
+  const mediaRes = await worker.fetch(new Request(upload.url, {method: 'GET'}), env);
+  assert.equal(mediaRes.status, 200);
+  assert.equal(mediaRes.headers.get('Content-Type'), 'image/webp');
+  assert.equal(mediaRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.deepEqual(new Uint8Array(await mediaRes.arrayBuffer()), validWebpBytes);
+
+  // Reject non-image SVG
+  const badUpload = await sellerPost(env, '/seller/media/upload', {dataBase64: Buffer.from('<svg></svg>').toString('base64')}, token);
+  assert.equal(badUpload.status, 400);
+
+  // Bulk adjust price +10% -> 1146 becomes 110.000đ, 1505 (Liên hệ) skipped
+  const adj = await (await sellerPost(env, '/seller/product/bulk', {action: 'adjust_price', productIds: ['1146', '1505'], percent: 10, roundStep: 100}, token)).json();
+  assert.equal(adj.count, 1);
+  assert.equal(adj.skipped, 1);
+  assert.equal(adj.items[0].price, '110.000đ');
+
+  // Draft save & auto-delete when publishing product
+  const draft = await (await sellerPost(env, '/seller/draft/save', {draftId: 'my-draft-1', productId: 'AT-2', name: 'Nháp thuốc'}, token)).json();
+  assert.equal(draft.ok, true);
+  await sellerPost(env, '/seller/product/save', {draftId: 'my-draft-1', productId: 'AT-2', mode: 'custom', name: 'Thuốc chính thức', price: 50000}, token);
+  assert.equal(st.data.get('seller:draft:my-draft-1'), undefined);
+
+  // Reference pool import & Vietnamese accent-insensitive search
+  const imp = await (await sellerPost(env, '/seller/pool/import', {
+    replace: true,
+    items: [
+      {productId: '3091', name: 'Nexium 20mg astrazeneca (h/28v)', brand: 'Astrazeneca', sellPrice: '185.000đ', region: 'Nam Bộ', status: 'Đang bán'},
+      {productId: '9726', name: 'Gerdogyl nghệ an (h/20v)', brand: 'Nghệ An', sellPrice: 18400, region: 'Nam Bộ', status: 'Có giới hạn'},
+    ],
+  }, token)).json();
+  assert.equal(imp.imported, 2);
+
+  const search = await (await sellerPost(env, '/seller/pool/search', {q: 'nghe an'}, token)).json();
+  assert.equal(search.total, 1);
+  assert.equal(search.items[0].productId, '9726');
+  assert.equal(search.items[0].sellPrice, '18.400đ');
+
+  // Merge helpers pure check
+  const mergedPrices = mergePricesWithSeller({'1146': '90.000đ'}, [{productId: '1146', mode: 'override', priceMode: 'manual', price: '110.000đ'}]);
+  assert.equal(mergedPrices['1146'], '110.000đ');
+  const mergedCat = mergeCatalogueWithSeller(baseCatalogue, [{productId: '1146', mode: 'override', image: 'https://cdn-gcs.thuocsi.vn/new.webp'}]);
+  assert.equal(mergedCat[0].image, 'https://cdn-gcs.thuocsi.vn/new.webp');
+  assert.equal(mergedCat[0].imageThumb, '');
+  assert.equal(toPublicOverlayItem({productId: '1', mode: 'custom', price: '50.000đ', note: 'secret'}).price, undefined);
+});

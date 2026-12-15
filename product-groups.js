@@ -157,7 +157,10 @@
       byProduct[id] = group;
     }
   }
-  function groupFor(product) { return groups.get(byProduct[String(product.productId)]) || unassigned; }
+  function groupFor(product) {
+    if (product?.group && groups.has(product.group)) return groups.get(product.group);
+    return groups.get(byProduct[String(product.productId)]) || unassigned;
+  }
   function matches(product, selected = 'all') {
     const group = groupFor(product);
     return selected === 'all' || group.id === selected || group.parent === selected;

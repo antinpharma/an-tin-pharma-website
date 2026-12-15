@@ -1,9 +1,12 @@
 import {CustomerAccounts} from './accounts.mjs';
 import {ServiceError,priceVnd,historySnapshot,listHistory,validateFeedback,feedbackMessage} from './customer-services.mjs';
+import {SellerError,handlePublicOverlay,handlePublicMedia,handleSellerAction,getAllSellerItems,mergePricesWithSeller,mergeCatalogueWithSeller} from './seller.mjs';
 export {CustomerAccounts};
 
 const MAX_BODY = 16000;
 const MAX_PRICE_BODY = 256000;
+const MAX_SELLER_BODY = 600000;
+const SELLER_PATHS = ['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders'];
 const DAY = 86400000;
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
@@ -174,12 +177,22 @@ async function zalo(env,method,data){
 
 export default {
   async fetch(request,env){
-    const path=new URL(request.url).pathname;
+    const reqUrl=new URL(request.url);
+    const path=reqUrl.pathname;
+    const workerOrigin=reqUrl.origin;
+    if(request.method==='GET' && (path==='/catalog/overlay' || path.startsWith('/media/'))){
+      const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
+      const internalPath=path==='/catalog/overlay'?`/catalog/overlay?origin=${encodeURIComponent(workerOrigin)}`:path;
+      const publicRes=await stub.fetch(new Request('https://internal'+internalPath,{method:'GET'}));
+      const headers=new Headers(publicRes.headers);
+      headers.set('Access-Control-Allow-Origin','*');
+      return new Response(publicRes.body,{status:publicRes.status,headers});
+    }
     const origin=request.headers.get('Origin');
     const admin=path.startsWith('/admin/');
     const allowedOrigins=String(env.ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
     const allowedOrigin=origin && allowedOrigins.includes(origin)?origin:'';
-    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Vary':'Origin'};
+    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Vary':'Origin'};
     if(!admin && !allowedOrigin) return json({error:'Nguồn yêu cầu không hợp lệ.'},403);
     if(!admin && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors});
     let response;
@@ -192,10 +205,14 @@ export default {
         if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }
       const authPaths=['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm'];
-      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...authPaths].includes(path)) throw new OrderError('Không tìm thấy.',404);
-      const body=await boundedJson(request,path==='/admin/prices'?MAX_PRICE_BODY:MAX_BODY);
-      const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader};
-      if(path==='/auth/reset/request'){
+      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...authPaths,...SELLER_PATHS].includes(path)) throw new OrderError('Không tìm thấy.',404);
+      const bodyLimit=path==='/admin/prices'?MAX_PRICE_BODY:SELLER_PATHS.includes(path)?MAX_SELLER_BODY:MAX_BODY;
+      const body=await boundedJson(request,bodyLimit);
+      const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader,'X-Worker-Origin':workerOrigin};
+      if(SELLER_PATHS.includes(path)){
+        const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
+        response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
+      }else if(path==='/auth/reset/request'){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         const reqRes=await accounts.fetch(new Request('https://internal/auth/reset/request',{method:'POST',headers,body:JSON.stringify(body)}));
         if(!reqRes.ok){
@@ -248,7 +265,24 @@ export class OrderReceiver {
   constructor(state,env){this.state=state;this.env=env;this.inFlight=new Map();}
   async fetch(request){
     try{
-      const path=new URL(request.url).pathname,body=await request.json();
+      const url=new URL(request.url),path=url.pathname;
+      if(request.method==='GET' && path==='/catalog/overlay'){
+        return await handlePublicOverlay(this.state.storage,url.searchParams.get('origin')||'');
+      }
+      if(request.method==='GET' && path.startsWith('/media/')){
+        return await handlePublicMedia(this.state.storage,path.slice(7));
+      }
+      const body=await request.json();
+      if(path.startsWith('/seller/')){
+        return await handleSellerAction({
+          path,body,
+          authHeader:request.headers.get('Authorization')||'',
+          clientKey:request.headers.get('X-Client-Key')||'unknown',
+          storage:this.state.storage,state:this.state,env:this.env,
+          fetchCatalogue,
+          workerOrigin:request.headers.get('X-Worker-Origin')||'',
+        });
+      }
       if(path==='/orders/history') return json(await listHistory(this.state.storage,body));
       if(path==='/internal/reset-notify'){
         const owner=await this.state.storage.get('owner');
@@ -260,9 +294,15 @@ export class OrderReceiver {
         return json({ok:true});
       }
       if(path==='/prices'){
-        const record=await this.state.storage.get('prices:current');
+        const [record,sellerItems,sellerMeta]=await Promise.all([
+          this.state.storage.get('prices:current'),
+          typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
+          this.state.storage.get('seller:meta'),
+        ]);
         if(!record?.prices) throw new OrderError('Bảng giá đang được cập nhật. Vui lòng thử lại sau ít giây.',503);
-        return json({ok:true,updatedAt:record.updatedAt,pricesSha256:record.pricesSha256,count:record.count,prices:record.prices});
+        const prices=mergePricesWithSeller(record.prices,sellerItems);
+        const updatedAt=sellerMeta?.updatedAt && sellerMeta.updatedAt>(record.updatedAt||'')?sellerMeta.updatedAt:record.updatedAt;
+        return json({ok:true,updatedAt,pricesSha256:record.pricesSha256,count:Object.keys(prices).length,prices});
       }
       if(path==='/admin/prices'){
         const prices=validatePriceMap(body);
@@ -322,7 +362,7 @@ export class OrderReceiver {
       this.inFlight.set(order.requestId,{fingerprint,promise});
       try{return (await promise).clone();}
       finally{this.inFlight.delete(order.requestId);}
-    }catch(error){return json({error:error instanceof OrderError||error instanceof ServiceError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof ServiceError?error.status:503);}
+    }catch(error){return json({error:error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.status:503);}
   }
   async reserve(order,clientKey,fingerprint){
     const owner=await this.state.storage.get('owner');
@@ -340,13 +380,14 @@ export class OrderReceiver {
     await this.state.storage.put(rateKey,{time:rate && now-rate.time<60000?rate.time:now,count:rate && now-rate.time<60000?rate.count+1:1});
     if(!await this.state.storage.getAlarm()) await this.state.storage.setAlarm(now+DAY);
     const rawProducts=await fetchCatalogue(this.env.CATALOGUE_URL);
-    const priceStore=await this.state.storage.get('prices:current');
+    const [priceStore,sellerItems]=await Promise.all([
+      this.state.storage.get('prices:current'),
+      typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
+    ]);
     if(!priceStore?.prices && rawProducts.some(p=>p.visible && p.price===undefined)){
       throw new OrderError('Chưa tải được bảng giá để kiểm tra đơn hàng. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
     }
-    const products=priceStore?.prices
-      ? rawProducts.map(p=>({...p,price:priceStore.prices[String(p.productId)]??'Liên hệ'}))
-      : rawProducts;
+    const products=mergeCatalogueWithSeller(rawProducts,sellerItems,priceStore?.prices??null);
     const messages=buildMessages(order,products),history=historySnapshot(order,products,now);
     await this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now});
     if(history)await this.state.storage.put(history.key,history.record);
@@ -403,11 +444,11 @@ export class OrderReceiver {
   async alarm(){
     const now=Date.now();
     // Receipts contain only a hash/status, never customer names, phone numbers or order contents.
-    for(const prefix of ['order:','rate:','feedback:','feedback-rate:']){
+    for(const prefix of ['order:','rate:','feedback:','feedback-rate:','seller-session:','seller-rate:']){
       let startAfter;
       do{
         const entries=await this.state.storage.list({prefix,limit:500,...(startAfter?{startAfter}:{})});
-        const expired=[...entries].filter(([,item])=>now-item.time>(['order:','feedback:'].includes(prefix)?30*DAY:DAY)).map(([key])=>key);
+        const expired=[...entries].filter(([,item])=>prefix==='seller-session:'?(item.expiresAt<=now||now-item.time>DAY):now-item.time>(['order:','feedback:'].includes(prefix)?30*DAY:DAY)).map(([key])=>key);
         if(expired.length) await this.state.storage.delete(expired);
         startAfter=entries.size===500?[...entries.keys()].at(-1):null;
       }while(startAfter);

@@ -79,8 +79,10 @@
   const explicitIds = new Map(definitions.map(department => [department.id, new Set(department.productIds)]));
   function departmentsFor(product) {
     const group = window.ANTIN_GROUPS.groupFor(product).id;
+    const customDepts = Array.isArray(product?.departments) ? product.departments : [];
     return definitions.filter(department => department.groups.includes(group)
-      || explicitIds.get(department.id).has(String(product.productId)));
+      || explicitIds.get(department.id).has(String(product.productId))
+      || customDepts.includes(department.id));
   }
   function matches(product, selected = 'all') {
     return selected === 'all' || departmentsFor(product).some(department => department.id === selected);

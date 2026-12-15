@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#ea5a2a">
+  <title>An Tín Pharma — Seller Center</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261215-1">
+</head>
+<body>
+  <!-- LOGIN GATE -->
+  <section id="loginGate" class="login-gate" hidden>
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="logo.svg" alt="An Tín Pharma">
+        <div>
+          <span class="login-pill">SELLER CENTER</span>
+          <h1>Quản lý sản phẩm An Tín</h1>
+          <p>Thêm, sửa, bật/tắt hàng và cập nhật giá realtime cho <strong>antinpharma.vn</strong></p>
+        </div>
+      </div>
+      <form id="loginForm" class="login-form" autocomplete="on">
+        <label class="field">
+          <span>Tài khoản quản trị</span>
+          <input id="loginUsername" name="username" type="text" autocomplete="username" value="antinpharma" required maxlength="80" placeholder="antinpharma">
+        </label>
+        <label class="field">
+          <span>Mật khẩu</span>
+          <div class="password-wrap">
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="Nhập mật khẩu quản trị">
+            <button type="button" class="icon-btn-inline" id="toggleLoginPassword" aria-label="Hiện hoặc ẩn mật khẩu">Hiện</button>
+          </div>
+        </label>
+        <p id="loginError" class="form-error" role="alert" hidden></p>
+        <button id="loginSubmit" type="submit" class="btn btn-primary btn-lg btn-block">Đăng nhập Seller Center</button>
+      </form>
+      <div class="login-footer">
+        <a href="https://antinpharma.vn/" target="_blank" rel="noopener noreferrer">← Quay lại website antinpharma.vn</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="appShell" class="app-shell" hidden>
+    <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="Điều hướng Seller Center">
+      <div class="sidebar-brand">
+        <div class="sidebar-logo-box">
+          <img src="logo.svg" alt="An Tín Pharma">
+        </div>
+        <div class="sidebar-brand-text">
+          <strong>An Tín Pharma</strong>
+          <span>Seller Center</span>
+        </div>
+        <button id="closeSidebar" class="sidebar-close" type="button" aria-label="Đóng menu">×</button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item" data-view="dashboard" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Tổng quan</span>
+        </button>
+
+        <div class="nav-group open" id="navProductsGroup">
+          <button class="nav-group-toggle" type="button" id="toggleProductsNav" aria-expanded="true">
+            <span class="nav-group-left">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.5 20.5 19 12a4.95 4.95 0 1 0-7-7l-8.5 8.5a4.95 4.95 0 0 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>
+              <span>Sản phẩm</span>
+            </span>
+            <span class="nav-chevron" aria-hidden="true"></span>
+          </button>
+          <div class="nav-subitems">
+            <button class="nav-subitem" data-view="products" type="button">
+              <span>Danh sách sản phẩm</span>
+              <span class="nav-badge" id="navProductsCount">0</span>
+            </button>
+            <button class="nav-subitem" data-view="editor" type="button">
+              <span>Thêm sản phẩm</span>
+            </button>
+            <button class="nav-subitem" data-view="import" type="button">
+              <span>Nhập từ Thuocsi / Excel</span>
+              <span class="nav-badge nav-badge-soft" id="navPoolCount">0</span>
+            </button>
+            <button class="nav-subitem" data-view="drafts" type="button">
+              <span>Bản nháp</span>
+              <span class="nav-badge nav-badge-soft" id="navDraftsCount">0</span>
+            </button>
+          </div>
+        </div>
+
+        <button class="nav-item" data-view="orders" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span>Đơn hàng website</span>
+        </button>
+
+        <button class="nav-item" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span>Cài đặt &amp; Đồng bộ</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <a class="sidebar-store-link" href="https://antinpharma.vn/" target="_blank" rel="noopener noreferrer">
+          <span>Mở antinpharma.vn</span>
+          <span aria-hidden="true">↗</span>
+        </a>
+        <div class="sidebar-meta" id="sidebarVersion">Realtime overlay</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebar" class="menu-trigger" type="button" aria-label="Mở menu">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <nav id="breadcrumb" class="breadcrumb" aria-label="Đường dẫn"></nav>
+        </div>
+        <div class="topbar-right">
+          <span id="liveStatusPill" class="live-pill" title="Thay đổi đồng bộ tức thì lên antinpharma.vn">
+            <span class="live-dot"></span>
+            <span id="liveStatusText">Realtime</span>
+          </span>
+          <button id="topbarRefresh" class="btn btn-ghost btn-sm" type="button" title="Tải lại dữ liệu mới nhất">↻ Làm mới</button>
+          <div class="user-chip">
+            <span class="user-avatar" aria-hidden="true">AT</span>
+            <span id="adminDisplayName" class="user-name">An Tín Pharma</span>
+          </div>
+          <button id="logoutBtn" class="btn btn-outline btn-sm" type="button">Đăng xuất</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <div id="globalLoading" class="loading-banner" hidden>
+          <span class="spinner"></span>
+          <span>Đang tải dữ liệu danh mục và bảng giá từ máy chủ An Tín…</span>
+        </div>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <section id="view-dashboard" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Tổng quan Seller Center</h1>
+              <p class="subtitle">Kiểm soát chủ động hàng đăng bán, giá riêng tư và trạng thái tồn kho trên antinpharma.vn.</p>
+            </div>
+            <div class="page-head-actions">
+              <button class="btn btn-outline" type="button" data-action="open-catalog-picker">🔍 Chọn sản phẩm có sẵn</button>
+              <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm mới</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" id="dashboardKpis"></div>
+
+          <div class="dashboard-two-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>Thao tác nhanh</h2>
+              </div>
+              <div class="quick-actions-grid">
+                <button class="quick-card" type="button" data-action="new-product">
+                  <span class="quick-icon">＋</span>
+                  <strong>Thêm sản phẩm mới</strong>
+                  <small>Tạo mặt hàng mới hoặc chọn nhanh từ danh mục có sẵn</small>
+                </button>
+                <button class="quick-card" type="button" data-view-jump="import">
+                  <span class="quick-icon">⤴</span>
+                  <strong>Nhập từ Thuocsi / Excel</strong>
+                  <small>Tải file .xlsx/.csv từ Seller Center Thuocsi hoặc dán bảng</small>
+                </button>
+                <button class="quick-card" type="button" data-filter-tab="no_price">
+                  <span class="quick-icon">₫</span>
+                  <strong>Sản phẩm chưa có giá</strong>
+                  <small>Lọc nhanh các mã đang để “Liên hệ” để điền giá bán</small>
+                </button>
+                <button class="quick-card" type="button" data-filter-tab="missing_info">
+                  <span class="quick-icon">✎</span>
+                  <strong>Thiếu ảnh / Hoạt chất</strong>
+                  <small>Kiểm tra các sản phẩm chưa có ảnh hoặc mô tả đầy đủ</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Trạng thái đồng bộ dữ liệu</h2>
+              </div>
+              <div id="syncSummaryBody" class="sync-summary-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Sản phẩm vừa thêm / chỉnh sửa gần đây</h2>
+              <button class="btn btn-ghost btn-sm" type="button" data-filter-tab="managed">Xem tất cả hàng tự quản lý →</button>
+            </div>
+            <div id="recentManagedList" class="recent-list"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: PRODUCT LIST -->
+        <section id="view-products" class="view-section" hidden>
+          <div class="filter-card card">
+            <div class="filter-row">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="productSearch" type="search" placeholder="Nhập ID sản phẩm, tên thuốc, hoạt chất hoặc hãng…" autocomplete="off">
+                <button id="clearProductSearch" type="button" class="clear-search" hidden aria-label="Xóa từ khóa">×</button>
+              </div>
+              <select id="filterCategory" aria-label="Lọc theo danh mục">
+                <option value="all">Tất cả danh mục</option>
+              </select>
+              <select id="filterSource" aria-label="Lọc theo nguồn dữ liệu">
+                <option value="all">Tất cả nguồn</option>
+                <option value="sheet">Đồng bộ Sheet (tự động)</option>
+                <option value="override">Đã ghi đè thủ công</option>
+                <option value="custom">Sản phẩm tự thêm</option>
+              </select>
+              <button id="resetProductFilters" class="btn btn-ghost" type="button">Đặt lại</button>
+            </div>
+
+            <div class="toolbar-row">
+              <div class="bulk-controls" id="bulkBar">
+                <span id="selectedCountBadge" class="selected-badge" hidden>Đã chọn 0</span>
+                <div id="bulkActionButtons" class="bulk-buttons" hidden>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="in_stock">✓ Đang bán</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="out_of_stock">⏸ Tạm hết</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="hidden">✕ Ngưng bán (Ẩn)</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="adjust_price">% Đổi giá</button>
+                  <button class="btn btn-sm btn-danger-outline" type="button" data-bulk="reset">↺ Khôi phục Sheet</button>
+                </div>
+              </div>
+              <div class="toolbar-right">
+                <button id="exportCsvBtn" class="btn btn-outline" type="button">↓ Tải xuống CSV</button>
+                <button class="btn btn-outline" type="button" data-view-jump="import">↑ Nhập hàng loạt</button>
+                <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-card card">
+            <div class="status-tabs" id="productStatusTabs" role="tablist" aria-label="Lọc theo trạng thái sản phẩm"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input id="selectAllRows" type="checkbox" aria-label="Chọn tất cả trang này"></th>
+                    <th class="col-stt">STT</th>
+                    <th class="col-product">Tên sản phẩm - Quy cách</th>
+                    <th class="col-category">Danh mục &amp; Nhóm</th>
+                    <th class="col-price">Giá bán (VNĐ)</th>
+                    <th class="col-source">Nguồn đồng bộ</th>
+                    <th class="col-status">Trạng thái bán</th>
+                    <th class="col-actions">Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="productTableBody"></tbody>
+              </table>
+            </div>
+            <div class="table-footer">
+              <div id="productTableSummary" class="table-summary"></div>
+              <div class="pagination-controls">
+                <label class="page-size-label">
+                  <span>Hiển thị</span>
+                  <select id="productPageSize">
+                    <option value="25" selected>25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                  </select>
+                </label>
+                <button id="prevProductPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang trước">‹</button>
+                <span id="productPageIndicator" class="page-indicator">1 / 1</span>
+                <button id="nextProductPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang sau">›</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: ADD / EDIT PRODUCT -->
+        <section id="view-editor" class="view-section view-editor" hidden>
+          <div class="editor-tips">
+            <span>Mẹo nhanh:</span>
+            <button type="button" class="link-btn" data-action="open-catalog-picker">🔍 Chọn sản phẩm có sẵn từ danh mục hoặc kho Thuocsi ↗</button>
+            <span class="tip-sep">·</span>
+            <span>Hàng tự thêm hoặc ghi đè sẽ cập nhật lên <strong>antinpharma.vn</strong> ngay sau khi lưu và không bị đồng bộ Sheet 11h17 ghi đè.</span>
+          </div>
+
+          <div class="editor-layout">
+            <aside class="editor-steps" aria-label="Các mục thông tin sản phẩm">
+              <a href="#sec-basic" class="step-link active" data-step="sec-basic"><span class="step-dot"></span><span>Thông tin cơ bản</span></a>
+              <a href="#sec-sales" class="step-link" data-step="sec-sales"><span class="step-dot"></span><span>Thông tin bán hàng</span></a>
+              <a href="#sec-medical" class="step-link" data-step="sec-medical"><span class="step-dot"></span><span>Hoạt chất &amp; Chỉ định</span></a>
+              <a href="#sec-classify" class="step-link" data-step="sec-classify"><span class="step-dot"></span><span>Nhóm &amp; Chuyên khoa</span></a>
+            </aside>
+
+            <form id="productEditorForm" class="editor-form" novalidate>
+              <input type="hidden" id="editMode" value="custom">
+              <input type="hidden" id="editDraftId" value="">
+
+              <!-- SECTION 1: BASIC -->
+              <section id="sec-basic" class="card editor-card">
+                <div class="card-head">
+                  <div>
+                    <h2 id="editorHeading">Thông tin cơ bản</h2>
+                    <small id="editorSubheading" class="muted">Tạo sản phẩm mới hoặc chọn sẵn sản phẩm để đăng bán.</small>
+                  </div>
+                  <button type="button" class="btn btn-outline btn-sm" data-action="open-catalog-picker">🔍 Chọn sản phẩm có sẵn ↗</button>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="fProductId">ID sản phẩm <span class="req">*</span></label>
+                    <div class="input-with-btn">
+                      <input id="fProductId" type="text" required maxlength="40" placeholder="VD: 3091 (ID Thuocsi) hoặc AT1001">
+                      <button id="generateIdBtn" type="button" class="btn btn-outline btn-sm">Tự tạo mã AT</button>
+                    </div>
+                    <small class="field-hint">Dùng đúng Product ID của Thuocsi nếu muốn ghép chung; hàng ngoài bấm "Tự tạo mã AT".</small>
+                  </div>
+
+                  <div class="field">
+                    <label for="fSkuCode">Mã SKU nội bộ / Thuocsi <span class="opt">(tùy chọn)</span></label>
+                    <input id="fSkuCode" type="text" maxlength="80" placeholder="VD: YVSTYACBVL...">
+                  </div>
+
+                  <div class="field span-2">
+                    <div class="label-row">
+                      <label for="fName">Tên sản phẩm <span class="req">*</span></label>
+                      <button type="button" class="link-btn" data-action="open-catalog-picker">Chọn sản phẩm có sẵn ↗</button>
+                    </div>
+                    <input id="fName" type="text" required maxlength="220" placeholder="VD: Nexium 20mg Astrazeneca (H/28v)">
+                  </div>
+
+                  <div class="field">
+                    <label for="fBrand">Hãng / Nhà sản xuất</label>
+                    <input id="fBrand" type="text" list="brandDatalist" maxlength="140" placeholder="Chọn hoặc nhập tên hãng (VD: Domesco, DHG Pharma)">
+                    <datalist id="brandDatalist"></datalist>
+                  </div>
+
+                  <div class="field">
+                    <label for="fCategory">Danh mục <span class="req">*</span></label>
+                    <select id="fCategory" required></select>
+                  </div>
+
+                  <div class="field">
+                    <label for="fSpec">Quy cách đóng gói</label>
+                    <input id="fSpec" type="text" maxlength="140" placeholder="VD: Hộp 2 vỉ x 14 viên, Tuýp 15g, Chai 125ml">
+                  </div>
+
+                  <div class="field">
+                    <label for="fRegNumber">Số đăng ký / Xuất xứ <span class="opt">(tùy chọn)</span></label>
+                    <div class="dual-input">
+                      <input id="fRegNumber" type="text" maxlength="80" placeholder="Số đăng ký (VD: VN-12345-20)">
+                      <input id="fOrigin" type="text" maxlength="80" placeholder="Xuất xứ (VD: Việt Nam)">
+                    </div>
+                  </div>
+
+                  <div class="field span-2">
+                    <label>Hình sản phẩm</label>
+                    <div class="image-editor-box">
+                      <div class="image-preview-frame" id="imagePreviewFrame">
+                        <span class="image-empty">Chưa có ảnh</span>
+                      </div>
+                      <div class="image-controls">
+                        <div class="image-upload-row">
+                          <label class="btn btn-outline btn-sm file-btn">
+                            <input id="fImageFile" type="file" accept="image/webp,image/jpeg,image/png,image/gif,image/avif" hidden>
+                            <span>📷 Tải ảnh từ máy (tự nén WebP)</span>
+                          </label>
+                          <button id="clearImageBtn" type="button" class="btn btn-ghost btn-sm" hidden>Xóa ảnh</button>
+                          <span id="imageUploadStatus" class="muted-sm"></span>
+                        </div>
+                        <input id="fImageUrl" type="url" maxlength="600" placeholder="Hoặc dán link ảnh HTTPS (VD: https://cdn-gcs.thuocsi.vn/...)">
+                        <small class="field-hint">Ảnh tải từ máy sẽ tự động tối ưu kích thước (tối đa 900px, định dạng WebP) và lưu trực tiếp lên máy chủ An Tín.</small>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- SECTION 2: SALES -->
+              <section id="sec-sales" class="card editor-card">
+                <div class="card-head">
+                  <div>
+                    <h2>Thông tin bán hàng</h2>
+                    <small class="muted">Giá bán được bảo vệ riêng tư (chỉ hiển thị cho khách đã đăng nhập trên antinpharma.vn).</small>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>Trạng thái bán hàng trên website <span class="req">*</span></label>
+                  <div class="status-radio-grid">
+                    <label class="status-radio-card">
+                      <input type="radio" name="sellState" value="in_stock" checked>
+                      <span class="status-radio-body">
+                        <strong class="text-green">● Đang bán</strong>
+                        <small>Hiển thị trên web, khách xem giá và thêm vào giỏ đặt hàng được</small>
+                      </span>
+                    </label>
+                    <label class="status-radio-card">
+                      <input type="radio" name="sellState" value="out_of_stock">
+                      <span class="status-radio-body">
+                        <strong class="text-amber">● Tạm hết hàng</strong>
+                        <small>Vẫn hiển thị kèm nhãn “Hết hàng”, khóa nút đặt hàng, vẫn hỏi Zalo được</small>
+                      </span>
+                    </label>
+                    <label class="status-radio-card">
+                      <input type="radio" name="sellState" value="hidden">
+                      <span class="status-radio-body">
+                        <strong class="text-slate">● Ngưng bán (Ẩn)</strong>
+                        <small>Ẩn hoàn toàn khỏi antinpharma.vn; vẫn giữ lại trong Seller Center để mở bán lại</small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="form-grid-2 mt-16">
+                  <div class="field">
+                    <label for="fPrice">Giá bán (VNĐ)</label>
+                    <input id="fPrice" type="text" inputmode="numeric" maxlength="30" placeholder="VD: 185000">
+                    <div class="price-meta-row">
+                      <span id="pricePreview" class="price-preview"></span>
+                      <label class="inline-check">
+                        <input id="fContactPrice" type="checkbox">
+                        <span>Để giá “Liên hệ”</span>
+                      </label>
+                    </div>
+                    <div id="sheetPriceCompare" class="sheet-compare" hidden></div>
+                  </div>
+
+                  <div class="field" id="syncControlBox" hidden>
+                    <label>Chế độ đồng bộ với Google Sheet 11h17</label>
+                    <div class="sync-check-stack">
+                      <label class="inline-check">
+                        <input id="fManualPrice" type="checkbox" checked>
+                        <span>Khóa giá thủ công (không bị Data sàn ghi đè)</span>
+                      </label>
+                      <label class="inline-check">
+                        <input id="fManualStock" type="checkbox" checked>
+                        <span>Khóa trạng thái hàng (không bị Check Daily ghi đè)</span>
+                      </label>
+                    </div>
+                    <small class="field-hint">Bỏ tích nếu bạn muốn sản phẩm này tự động nhận lại giá hoặc tồn kho từ Google Sheet hằng ngày.</small>
+                  </div>
+
+                  <div class="field span-2">
+                    <label for="fNote">Ghi chú nội bộ <span class="opt">(không hiển thị cho khách)</span></label>
+                    <input id="fNote" type="text" maxlength="1000" placeholder="VD: Hàng nhập ngoài Thuocsi, lô mới hạn 2028...">
+                  </div>
+                </div>
+              </section>
+
+              <!-- SECTION 3: ACTIVE & INDICATION -->
+              <section id="sec-medical" class="card editor-card">
+                <div class="card-head">
+                  <div>
+                    <h2>Hoạt chất và chỉ định</h2>
+                    <small class="muted">Hiển thị trong mục “Thông tin sản phẩm” và dùng để khách tìm kiếm theo hoạt chất.</small>
+                  </div>
+                </div>
+                <div class="form-stack">
+                  <div class="field">
+                    <label for="fActive">Hoạt chất và hàm lượng</label>
+                    <textarea id="fActive" rows="3" maxlength="2000" placeholder="VD: Esomeprazole 20mg/viên."></textarea>
+                  </div>
+                  <div class="field">
+                    <label for="fIndication">Chỉ định / Công dụng chính</label>
+                    <textarea id="fIndication" rows="4" maxlength="4000" placeholder="VD: Điều trị trào ngược dạ dày–thực quản (GERD)..."></textarea>
+                  </div>
+                </div>
+              </section>
+
+              <!-- SECTION 4: GROUPS & DEPARTMENTS -->
+              <section id="sec-classify" class="card editor-card">
+                <div class="card-head">
+                  <div>
+                    <h2>Phân nhóm &amp; Chuyên khoa trên website <span class="opt">(tùy chọn)</span></h2>
+                    <small class="muted">Giúp sản phẩm xuất hiện đúng bộ lọc “Nhóm sản phẩm” và “Lọc theo khoa” trên antinpharma.vn.</small>
+                  </div>
+                </div>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="fGroup">Nhóm sản phẩm chính</label>
+                    <select id="fGroup">
+                      <option value="">Giữ mặc định (hoặc Chưa phân nhóm)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Chuyên khoa bổ sung</label>
+                    <div id="fDepartments" class="dept-chips"></div>
+                  </div>
+                </div>
+              </section>
+
+              <p id="editorError" class="form-error" role="alert" hidden></p>
+
+              <!-- STICKY BOTTOM ACTION BAR -->
+              <div class="editor-sticky-bar">
+                <button id="editorCancelBtn" class="btn btn-outline" type="button">← Quay lại</button>
+                <div class="editor-sticky-right">
+                  <button id="editorResetBtn" class="btn btn-danger-outline" type="button" hidden>↺ Khôi phục theo Sheet</button>
+                  <button id="editorDraftBtn" class="btn btn-outline" type="button">💾 Lưu bản nháp</button>
+                  <button id="editorSaveBtn" class="btn btn-primary" type="submit">✓ Lưu &amp; Đăng bán</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- VIEW 4: BULK IMPORT (THUOCSI / EXCEL / CSV / JSON) -->
+        <section id="view-import" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Nhập sản phẩm từ Seller Center Thuocsi / Excel</h1>
+              <p class="subtitle">Tải file <strong>.xlsx / .csv</strong> xuất từ <code>sellercenter.thuocsi.vn</code> (hoặc dán trực tiếp bảng / JSON) để nạp vào kho tra cứu hoặc đăng bán hàng loạt.</p>
+            </div>
+            <div class="page-head-actions">
+              <span class="pool-pill">Kho tra cứu hiện có: <strong id="importPoolBadge">0</strong> SP</span>
+              <button id="clearPoolBtn" class="btn btn-danger-outline btn-sm" type="button">Xóa kho tra cứu</button>
+            </div>
+          </div>
+
+          <div class="card import-card">
+            <div class="import-dropzone" id="importDropzone">
+              <div class="dropzone-icon" aria-hidden="true">📄</div>
+              <h3>Kéo thả file Excel (.xlsx), CSV, TSV hoặc JSON vào đây</h3>
+              <p>Hỗ trợ file tải từ nút <strong>Tải xuống</strong> trên <code>sellercenter.thuocsi.vn</code>, bảng Google Sheet, hoặc file JSON.</p>
+              <label class="btn btn-primary file-btn">
+                <input id="importFileInput" type="file" accept=".xlsx,.csv,.tsv,.txt,.json" hidden>
+                <span>Chọn file từ máy tính</span>
+              </label>
+            </div>
+
+            <div class="paste-box">
+              <div class="label-row">
+                <label for="importPasteText">Hoặc dán trực tiếp dữ liệu (copy từ Excel / Google Sheets / JSON API Thuocsi)</label>
+                <button id="parsePasteBtn" class="btn btn-outline btn-sm" type="button">Đọc dữ liệu đã dán</button>
+              </div>
+              <textarea id="importPasteText" rows="4" placeholder="Dán các dòng có tiêu đề cột (tách bằng Tab hoặc dấu phẩy) hoặc dán mảng JSON..."></textarea>
+            </div>
+          </div>
+
+          <div id="importPreviewSection" class="card import-preview" hidden>
+            <div class="card-head">
+              <div>
+                <h2 id="importSourceTitle">Xem trước dữ liệu nhập</h2>
+                <small id="importStatsLine" class="muted"></small>
+              </div>
+              <button id="resetImportBtn" class="btn btn-ghost btn-sm" type="button">Chọn file khác</button>
+            </div>
+
+            <div class="import-options-grid">
+              <label class="inline-check">
+                <input id="optOnlySouth" type="checkbox" checked>
+                <span>Chỉ lấy khu vực <strong>Nam Bộ / MIENNAM</strong> (tự lọc bỏ dòng Bắc Bộ trùng ID)</span>
+              </label>
+              <label class="inline-select">
+                <span>Đơn vị giá:</span>
+                <select id="optPriceMultiplier">
+                  <option value="1" selected>VNĐ nguyên (VD: 18.400đ — file Thuocsi)</option>
+                  <option value="1000">Nghìn đồng ×1.000 (VD: 18.4 — file Data sàn)</option>
+                </select>
+              </label>
+              <label class="inline-select">
+                <span>Trạng thái khi đăng bán:</span>
+                <select id="optForceStatus">
+                  <option value="auto" selected>Tự động theo cột Trạng thái &amp; Tồn kho</option>
+                  <option value="in_stock">Tất cả: Đang bán</option>
+                  <option value="out_of_stock">Tất cả: Tạm hết hàng</option>
+                  <option value="hidden">Tất cả: Ngưng bán (Ẩn)</option>
+                </select>
+              </label>
+            </div>
+
+            <details class="mapping-details">
+              <summary>Tùy chỉnh ghép cột (đã tự nhận diện tự động)</summary>
+              <div id="mappingGrid" class="mapping-grid"></div>
+            </details>
+
+            <div class="table-wrap mt-12">
+              <table class="data-table compact-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Tên sản phẩm</th>
+                    <th>Hãng / Danh mục</th>
+                    <th>Giá bán</th>
+                    <th>Trạng thái đọc được</th>
+                    <th>Đối chiếu web</th>
+                  </tr>
+                </thead>
+                <tbody id="importPreviewBody"></tbody>
+              </table>
+            </div>
+
+            <div id="importProgress" class="import-progress" hidden></div>
+
+            <div class="import-actions-bar">
+              <div class="import-action-box">
+                <label class="inline-check">
+                  <input id="optReplacePool" type="checkbox">
+                  <span>Thay mới hoàn toàn kho tra cứu cũ</span>
+                </label>
+                <button id="importToPoolBtn" class="btn btn-outline" type="button">
+                  📚 Lưu vào Kho tra cứu (“Chọn sản phẩm có sẵn”)
+                </button>
+              </div>
+              <div class="import-action-box">
+                <label class="inline-check">
+                  <input id="optImportPriceManual" type="checkbox" checked>
+                  <span>Khóa giá &amp; trạng thái theo file nhập</span>
+                </label>
+                <button id="importPublishBtn" class="btn btn-primary" type="button">
+                  🚀 Đăng bán / Cập nhật ngay lên antinpharma.vn
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: DRAFTS -->
+        <section id="view-drafts" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Bản nháp sản phẩm</h1>
+              <p class="subtitle">Các sản phẩm đang điền dở chưa đăng lên website.</p>
+            </div>
+            <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm mới</button>
+          </div>
+          <div id="draftsContainer" class="card"></div>
+        </section>
+
+        <!-- VIEW 6: ORDERS -->
+        <section id="view-orders" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Đơn hàng từ website antinpharma.vn</h1>
+              <p class="subtitle">Danh sách yêu cầu đặt hàng khách đã gửi qua website và chuyển về Zalo Bot An Tín.</p>
+            </div>
+            <button id="refreshOrdersBtn" class="btn btn-outline" type="button">↻ Tải lại đơn hàng</button>
+          </div>
+          <div id="ordersContainer" class="card"></div>
+        </section>
+
+        <!-- VIEW 7: SETTINGS -->
+        <section id="view-settings" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Cài đặt &amp; Đồng bộ</h1>
+              <p class="subtitle">Quản lý mật khẩu quản trị Seller Center và theo dõi luồng đồng bộ Google Sheets.</p>
+            </div>
+          </div>
+          <div class="dashboard-two-col">
+            <div class="card">
+              <div class="card-head"><h2>Đổi mật khẩu quản trị</h2></div>
+              <form id="changePasswordForm" class="form-stack p-20">
+                <div class="field">
+                  <label for="curPwd">Mật khẩu hiện tại</label>
+                  <input id="curPwd" type="password" autocomplete="current-password" required maxlength="128">
+                </div>
+                <div class="field">
+                  <label for="newPwd">Mật khẩu mới (ít nhất 8 ký tự)</label>
+                  <input id="newPwd" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+                </div>
+                <div class="field">
+                  <label for="confirmPwd">Nhập lại mật khẩu mới</label>
+                  <input id="confirmPwd" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+                </div>
+                <p id="pwdFeedback" class="form-feedback" role="status" hidden></p>
+                <button type="submit" class="btn btn-primary">Cập nhật mật khẩu</button>
+              </form>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Kiến trúc đồng bộ hiện tại</h2></div>
+              <div id="settingsSyncDetails" class="sync-summary-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: CHỌN SẢN PHẨM CÓ SẴN (Modeled on Thuocsi Seller Center) -->
+  <dialog id="catalogPickerDialog" class="modal-dialog modal-lg" aria-labelledby="pickerTitle">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="pickerTitle">Tìm kiếm sản phẩm</h2>
+        <button id="closePickerModal" class="icon-close" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="picker-info-banner">
+          <span class="info-icon" aria-hidden="true">i</span>
+          <span>Bạn hãy thử tìm kiếm sản phẩm đã có trong hệ thống An Tín hoặc kho sản phẩm Thuocsi đã nhập để chọn bán nhanh. Nếu sản phẩm chưa có, hãy đóng hộp thoại này và tạo mới!</span>
+        </div>
+
+        <div class="picker-controls">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="pickerSearch" type="search" placeholder="Nhập tên thuốc, ID sản phẩm, hoạt chất (VD: nexium)…" autocomplete="off">
+            <button id="clearPickerSearch" type="button" class="clear-search" hidden aria-label="Xóa">×</button>
+          </div>
+          <div class="picker-scope" role="tablist">
+            <button type="button" class="scope-tab active" data-scope="all">Tất cả</button>
+            <button type="button" class="scope-tab" data-scope="catalog">Danh mục An Tín</button>
+            <button type="button" class="scope-tab" data-scope="pool">Kho Thuocsi (<span id="pickerPoolCount">0</span>)</button>
+          </div>
+        </div>
+
+        <div class="table-wrap picker-table-wrap">
+          <table class="data-table compact-table">
+            <thead>
+              <tr>
+                <th>SẢN PHẨM</th>
+                <th>QUY CÁCH / HÃNG</th>
+                <th>GIÁ THAM KHẢO</th>
+                <th>TRẠNG THÁI</th>
+                <th class="text-right">THAO TÁC</th>
+              </tr>
+            </thead>
+            <tbody id="pickerTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="picker-footer">
+          <label class="page-size-label">
+            <span>Hiển thị mỗi trang</span>
+            <select id="pickerPageSize">
+              <option value="5" selected>5</option>
+              <option value="10">10</option>
+              <option value="20">20</option>
+            </select>
+          </label>
+          <div class="pagination-controls">
+            <span id="pickerSummary" class="table-summary"></span>
+            <button id="prevPickerPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang trước">‹</button>
+            <button id="nextPickerPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang sau">›</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: BULK PRICE ADJUST -->
+  <dialog id="bulkPriceDialog" class="modal-dialog modal-sm" aria-labelledby="bulkPriceTitle">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="bulkPriceTitle">Cập nhật giá hàng loạt</h2>
+        <button id="closeBulkPriceModal" class="icon-close" type="button" aria-label="Đóng">×</button>
+      </div>
+      <form id="bulkPriceForm" class="modal-body form-stack">
+        <p id="bulkPriceDesc" class="muted"></p>
+        <div class="field">
+          <label for="bulkPriceMode">Cách chỉnh giá</label>
+          <select id="bulkPriceMode">
+            <option value="percent">Tăng / giảm theo phần trăm (%)</option>
+            <option value="fixed">Đặt cùng một mức giá cố định (VNĐ)</option>
+          </select>
+        </div>
+        <div id="bulkPercentGroup" class="form-grid-2">
+          <div class="field">
+            <label for="bulkPercent">Tỷ lệ % (âm để giảm)</label>
+            <input id="bulkPercent" type="number" step="0.5" min="-90" max="500" value="5" placeholder="VD: 5 hoặc -3">
+          </div>
+          <div class="field">
+            <label for="bulkRoundStep">Làm tròn đến</label>
+            <select id="bulkRoundStep">
+              <option value="100" selected>100đ</option>
+              <option value="500">500đ</option>
+              <option value="1000">1.000đ</option>
+              <option value="1">Không làm tròn</option>
+            </select>
+          </div>
+        </div>
+        <div id="bulkFixedGroup" class="field" hidden>
+          <label for="bulkFixedPrice">Giá cố định (VNĐ hoặc "Liên hệ")</label>
+          <input id="bulkFixedPrice" type="text" placeholder="VD: 150000 hoặc Liên hệ">
+        </div>
+        <div class="modal-actions">
+          <button id="cancelBulkPrice" class="btn btn-outline" type="button">Hủy</button>
+          <button type="submit" class="btn btn-primary">Áp dụng giá mới</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="config.js?v=20261215-1"></script>
+  <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
+  <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
+  <script type="module" src="app.js?v=20261215-1"></script>
+</body>
+</html>

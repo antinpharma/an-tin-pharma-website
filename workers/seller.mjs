@@ -1,0 +1,847 @@
+import {scrypt} from '@noble/hashes/scrypt.js';
+
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const SESSION_TTL = DAY;
+const LOGIN_WINDOW = 15 * 60000;
+const MAX_LOGIN_ATTEMPTS = 8;
+const MAX_MEDIA_BYTES = 350 * 1024;
+const MAX_BULK_ITEMS = 500;
+const SCRYPT_OPTIONS = {N: 16384, r: 8, p: 5, dkLen: 32};
+
+const encoder = new TextEncoder();
+const hex = bytes => [...bytes].map(n => n.toString(16).padStart(2, '0')).join('');
+const randomHex = length => hex(crypto.getRandomValues(new Uint8Array(length)));
+const sha256 = async value => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', typeof value === 'string' ? encoder.encode(value) : value)));
+const json = (data, status = 200, extraHeaders = {}) => Response.json(data, {status, headers: {'Cache-Control': 'no-store', ...extraHeaders}});
+
+export class SellerError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const cleanLine = (value, max = 300) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const cleanText = (value, max = 4000) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
+
+function stripAccents(value = '') {
+  return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+}
+
+async function sameSecret(expected, actual) {
+  if (typeof expected !== 'string' || typeof actual !== 'string' || !expected || !actual) return false;
+  const a = await sha256(expected);
+  const b = await sha256(actual);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function hashPassword(password) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    throw new SellerError('Mật khẩu quản trị cần từ 8 đến 128 ký tự.');
+  }
+  const salt = randomHex(16);
+  return {
+    algorithm: 'scrypt-16384-8-5',
+    salt,
+    hash: hex(scrypt(encoder.encode(password), encoder.encode(salt), SCRYPT_OPTIONS)),
+  };
+}
+
+function verifyPasswordHash(password, record) {
+  if (typeof password !== 'string' || password.length > 128 || !record?.salt || !record?.hash) return false;
+  const actual = hex(scrypt(encoder.encode(password), encoder.encode(record.salt), SCRYPT_OPTIONS));
+  let diff = actual.length ^ record.hash.length;
+  for (let i = 0; i < actual.length; i++) diff |= actual.charCodeAt(i) ^ (record.hash.charCodeAt(i) || 0);
+  return diff === 0;
+}
+
+export function validateProductId(raw) {
+  const id = cleanLine(raw, 40);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(id)) {
+    throw new SellerError('Mã sản phẩm chỉ gồm chữ, số, dấu gạch ngang/dưới (1–40 ký tự).');
+  }
+  return id;
+}
+
+export function formatPriceVnd(raw, allowEmpty = false) {
+  if (raw === null || raw === undefined || raw === '') {
+    if (allowEmpty) return '';
+    return 'Liên hệ';
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 999999999) {
+      throw new SellerError('Giá bán phải lớn hơn 0đ và không vượt quá 999.999.999đ.');
+    }
+    return Math.round(raw).toLocaleString('vi-VN') + 'đ';
+  }
+  const text = cleanLine(raw, 60);
+  if (!text) return allowEmpty ? '' : 'Liên hệ';
+  if (/^li[eê]n\s*h[eệ]$/i.test(text) || text === 'Liên hệ') return 'Liên hệ';
+  const normalized = text.replace(/\s*(?:đ|₫|vnd)$/i, '').trim();
+  let digits = '';
+  if (/^\d+$/.test(normalized)) {
+    digits = normalized;
+  } else if (/^\d{1,3}(?:[.,\s]\d{3})+$/.test(normalized)) {
+    digits = normalized.replace(/[.,\s]/g, '');
+  } else {
+    throw new SellerError(`Giá bán không hợp lệ: "${text}". Nhập số tiền VNĐ (vd: 185000) hoặc "Liên hệ".`);
+  }
+  const num = Number(digits);
+  if (!Number.isSafeInteger(num) || num <= 0 || num > 999999999) {
+    throw new SellerError('Giá bán phải lớn hơn 0đ và không vượt quá 999.999.999đ.');
+  }
+  return num.toLocaleString('vi-VN') + 'đ';
+}
+
+export function parseVndNumber(priceText) {
+  if (typeof priceText !== 'string') return null;
+  const trimmed = priceText.trim();
+  if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)\s*(?:đ|₫|VND)$/i.test(trimmed)) return null;
+  const n = Number(trimmed.replace(/\D/g, ''));
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export function sanitizeImageUrl(raw) {
+  const value = cleanLine(raw, 600);
+  if (!value) return '';
+  if (/^images\/[A-Za-z0-9._/-]+$/.test(value) && !value.includes('..')) return value;
+  if (/^\/media\/[a-f0-9]{24}\.(?:webp|jpg|png|gif|avif)$/.test(value)) return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      throw new Error('bad');
+    }
+    return parsed.href;
+  } catch {
+    throw new SellerError('Đường dẫn ảnh phải là HTTPS hợp lệ, ảnh đã tải lên hoặc ảnh trong kho website.');
+  }
+}
+
+export function detectImageType(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 12) {
+    throw new SellerError('Dữ liệu ảnh không hợp lệ.');
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return {ext: 'jpg', mime: 'image/jpeg'};
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return {ext: 'png', mime: 'image/png'};
+  }
+  const head6 = String.fromCharCode(...bytes.subarray(0, 6));
+  if (head6 === 'GIF87a' || head6 === 'GIF89a') return {ext: 'gif', mime: 'image/gif'};
+  const riff = String.fromCharCode(...bytes.subarray(0, 4));
+  const webp = String.fromCharCode(...bytes.subarray(8, 12));
+  if (riff === 'RIFF' && webp === 'WEBP') return {ext: 'webp', mime: 'image/webp'};
+  const ftyp = String.fromCharCode(...bytes.subarray(4, 8));
+  if (ftyp === 'ftyp' && (webp === 'avif' || webp === 'avis')) return {ext: 'avif', mime: 'image/avif'};
+  throw new SellerError('Chỉ hỗ trợ ảnh định dạng WebP, JPG, PNG, GIF hoặc AVIF.');
+}
+
+function decodeBase64Bytes(input) {
+  if (typeof input !== 'string' || !input.trim()) throw new SellerError('Thiếu dữ liệu ảnh.');
+  const stripped = input.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').replace(/\s+/g, '');
+  if (!stripped || stripped.length > Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 16) {
+    throw new SellerError('Ảnh tải lên vượt quá giới hạn 350 KB. Vui lòng nén nhỏ hơn rồi thử lại.', 413);
+  }
+  let binary;
+  try {
+    binary = atob(stripped);
+  } catch {
+    throw new SellerError('Dữ liệu ảnh mã hóa base64 không hợp lệ.');
+  }
+  if (binary.length > MAX_MEDIA_BYTES) {
+    throw new SellerError('Ảnh tải lên vượt quá giới hạn 350 KB.', 413);
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+const VALID_AVAILABILITY = new Set(['in_stock', 'out_of_stock', 'unknown']);
+const VALID_DEPT = /^[a-z0-9_-]{1,40}$/;
+
+export function validateSellerItem(body, existing = null) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new SellerError('Thiếu thông tin sản phẩm.');
+  }
+  const productId = validateProductId(body.productId ?? existing?.productId);
+  const mode = body.mode === 'custom' || (!body.mode && existing?.mode === 'custom') ? 'custom' : 'override';
+  const visible = body.visible !== undefined ? Boolean(body.visible) : (existing?.visible ?? true);
+
+  let stockMode = body.stockMode === 'auto' || body.stockMode === 'manual'
+    ? body.stockMode
+    : (existing?.stockMode ?? (mode === 'custom' ? 'manual' : 'auto'));
+  if (mode === 'custom') stockMode = 'manual';
+
+  let availability = body.availability !== undefined ? body.availability : (existing?.availability ?? (mode === 'custom' ? 'in_stock' : null));
+  if (availability === '' || availability === null) {
+    availability = stockMode === 'manual' ? 'in_stock' : null;
+  } else if (!VALID_AVAILABILITY.has(availability)) {
+    throw new SellerError('Trạng thái tồn kho không hợp lệ.');
+  }
+
+  let priceMode = body.priceMode === 'auto' || body.priceMode === 'manual'
+    ? body.priceMode
+    : (existing?.priceMode ?? (mode === 'custom' ? 'manual' : 'auto'));
+  if (mode === 'custom') priceMode = 'manual';
+
+  let price = '';
+  if (priceMode === 'manual') {
+    const rawPrice = body.price !== undefined ? body.price : existing?.price;
+    price = formatPriceVnd(rawPrice, false);
+  }
+
+  const name = body.name !== undefined ? cleanLine(body.name, 220) : (existing?.name || '');
+  if (mode === 'custom' && name.length < 2) {
+    throw new SellerError('Sản phẩm mới cần có tên sản phẩm (tối thiểu 2 ký tự).');
+  }
+  const brand = body.brand !== undefined ? cleanLine(body.brand, 140) : (existing?.brand || '');
+  const category = body.category !== undefined ? cleanLine(body.category, 80) : (existing?.category || (mode === 'custom' ? 'Khác' : ''));
+  const spec = body.spec !== undefined ? cleanLine(body.spec, 140) : (existing?.spec || '');
+  const active = body.active !== undefined ? cleanText(body.active, 2000) : (existing?.active || '');
+  const indication = body.indication !== undefined ? cleanText(body.indication, 4000) : (existing?.indication || '');
+  const image = body.image !== undefined ? sanitizeImageUrl(body.image) : (existing?.image || '');
+  const imageThumb = body.imageThumb !== undefined ? sanitizeImageUrl(body.imageThumb) : (body.image !== undefined && body.image !== existing?.image ? '' : (existing?.imageThumb || ''));
+  const imageRetina = body.imageRetina !== undefined ? sanitizeImageUrl(body.imageRetina) : (body.image !== undefined && body.image !== existing?.image ? '' : (existing?.imageRetina || ''));
+
+  const groupRaw = body.group !== undefined ? cleanLine(body.group, 50) : (existing?.group || '');
+  const group = groupRaw && VALID_DEPT.test(groupRaw) ? groupRaw : '';
+
+  let departments = existing?.departments || [];
+  if (body.departments !== undefined) {
+    if (!Array.isArray(body.departments)) throw new SellerError('Danh sách chuyên khoa không hợp lệ.');
+    departments = [...new Set(body.departments.map(d => cleanLine(d, 40)).filter(d => VALID_DEPT.test(d)))].slice(0, 15);
+  }
+
+  const regNumber = body.regNumber !== undefined ? cleanLine(body.regNumber, 80) : (existing?.regNumber || '');
+  const origin = body.origin !== undefined ? cleanLine(body.origin, 80) : (existing?.origin || '');
+  const skuCode = body.skuCode !== undefined ? cleanLine(body.skuCode, 80) : (existing?.skuCode || '');
+  const note = body.note !== undefined ? cleanText(body.note, 1000) : (existing?.note || '');
+  const now = new Date().toISOString();
+
+  return {
+    productId,
+    mode,
+    visible,
+    stockMode,
+    availability,
+    priceMode,
+    price,
+    name,
+    brand,
+    category,
+    spec,
+    active,
+    indication,
+    image,
+    imageThumb,
+    imageRetina,
+    group,
+    departments,
+    regNumber,
+    origin,
+    skuCode,
+    note,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+export function toPublicOverlayItem(item, workerOrigin = '') {
+  const resolveImg = url => url && url.startsWith('/media/') && workerOrigin ? `${workerOrigin}${url}` : url;
+  const out = {
+    productId: item.productId,
+    mode: item.mode,
+    visible: item.visible !== false,
+    stockMode: item.stockMode || (item.mode === 'custom' ? 'manual' : 'auto'),
+    updatedAt: item.updatedAt,
+  };
+  if (out.stockMode === 'manual' && item.availability) out.availability = item.availability;
+  if (item.name) out.name = item.name;
+  if (item.brand) out.brand = item.brand;
+  if (item.category) out.category = item.category;
+  if (item.spec) out.spec = item.spec;
+  if (item.active) out.active = item.active;
+  if (item.indication) out.indication = item.indication;
+  if (item.image) {
+    out.image = resolveImg(item.image);
+    if (item.imageThumb) out.imageThumb = resolveImg(item.imageThumb);
+    if (item.imageRetina) out.imageRetina = resolveImg(item.imageRetina);
+  }
+  if (item.group) out.group = item.group;
+  if (Array.isArray(item.departments) && item.departments.length) out.departments = item.departments;
+  // NEVER include price, priceMode, note, or internal skuCode in public overlay.
+  return out;
+}
+
+export function mergePricesWithSeller(sheetPrices, sellerItems) {
+  const merged = {...(sheetPrices && typeof sheetPrices === 'object' ? sheetPrices : {})};
+  const list = Array.isArray(sellerItems) ? sellerItems : Object.values(sellerItems || {});
+  for (const item of list) {
+    if (!item?.productId) continue;
+    if (item.mode === 'custom' || item.priceMode === 'manual') {
+      merged[String(item.productId)] = item.price || 'Liên hệ';
+    }
+  }
+  return merged;
+}
+
+export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices = null) {
+  const byId = new Map();
+  const list = Array.isArray(sellerItems) ? sellerItems : Object.values(sellerItems || {});
+  for (const item of list) {
+    if (item?.productId) byId.set(String(item.productId), item);
+  }
+  const seen = new Set();
+  const merged = (baseProducts || []).map(base => {
+    const id = String(base.productId);
+    seen.add(id);
+    const over = byId.get(id);
+    const next = {...base};
+    if (over) {
+      if (over.visible !== undefined) next.visible = over.visible !== false;
+      if ((over.mode === 'custom' || over.stockMode === 'manual') && over.availability) {
+        next.availability = over.availability;
+      }
+      for (const field of ['name', 'brand', 'category', 'spec', 'active', 'indication']) {
+        if (over[field]) next[field] = over[field];
+      }
+      if (over.image) {
+        if (over.image !== base.image) {
+          next.image = over.image;
+          next.imageThumb = over.imageThumb || '';
+          next.imageRetina = over.imageRetina || '';
+        } else {
+          if (over.imageThumb) next.imageThumb = over.imageThumb;
+          if (over.imageRetina) next.imageRetina = over.imageRetina;
+        }
+      }
+      if (over.group) next.group = over.group;
+      if (Array.isArray(over.departments) && over.departments.length) next.departments = over.departments;
+    }
+    if (over && (over.mode === 'custom' || over.priceMode === 'manual')) {
+      next.price = over.price || 'Liên hệ';
+    } else if (sheetPrices !== null) {
+      next.price = sheetPrices[id] ?? base.price ?? 'Liên hệ';
+    }
+    return next;
+  });
+
+  const customProducts = [];
+  for (const item of list) {
+    const id = String(item.productId);
+    if (seen.has(id) || item.mode !== 'custom') continue;
+    const entry = {
+      productId: id,
+      name: item.name || 'Đang cập nhật',
+      brand: item.brand || '',
+      category: item.category || 'Khác',
+      spec: item.spec || '',
+      active: item.active || '',
+      indication: item.indication || '',
+      image: item.image || '',
+      imageThumb: item.imageThumb || '',
+      imageRetina: item.imageRetina || '',
+      visible: item.visible !== false,
+      availability: item.availability || 'in_stock',
+      price: item.price || 'Liên hệ',
+    };
+    if (item.group) entry.group = item.group;
+    if (Array.isArray(item.departments) && item.departments.length) entry.departments = item.departments;
+    customProducts.push(entry);
+  }
+  customProducts.sort((a, b) => {
+    const tA = byId.get(a.productId)?.createdAt || '';
+    const tB = byId.get(b.productId)?.createdAt || '';
+    return tB.localeCompare(tA);
+  });
+  return [...customProducts, ...merged];
+}
+
+export async function listPrefix(storage, prefix) {
+  const result = [];
+  let startAfter;
+  do {
+    const batch = await storage.list({prefix, limit: 500, ...(startAfter ? {startAfter} : {})});
+    for (const [key, value] of batch) result.push([key, value]);
+    startAfter = batch.size === 500 ? result.at(-1)[0] : null;
+  } while (startAfter);
+  return result;
+}
+
+export async function getAllSellerItems(storage) {
+  const entries = await listPrefix(storage, 'seller:item:');
+  const map = {};
+  for (const [, value] of entries) {
+    if (value?.productId) map[String(value.productId)] = value;
+  }
+  return map;
+}
+
+async function bumpOverlayMeta(storage) {
+  const prev = (await storage.get('seller:meta')) || {version: 0};
+  const meta = {version: (prev.version || 0) + 1, updatedAt: new Date().toISOString()};
+  await storage.put('seller:meta', meta);
+  return meta;
+}
+
+function validatePoolItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const idRaw = raw.productId ?? raw.id ?? '';
+  const idStr = cleanLine(idRaw, 40);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(idStr)) return null;
+  const name = cleanLine(raw.name, 220);
+  if (!name) return null;
+  let sellPrice = '';
+  if (raw.sellPrice !== undefined && raw.sellPrice !== null && raw.sellPrice !== '') {
+    try { sellPrice = formatPriceVnd(raw.sellPrice, true); } catch { sellPrice = ''; }
+  }
+  let refPrice = '';
+  if (raw.refPrice !== undefined && raw.refPrice !== null && raw.refPrice !== '') {
+    try { refPrice = formatPriceVnd(raw.refPrice, true); } catch { refPrice = ''; }
+  }
+  let image = '';
+  if (raw.image) {
+    try { image = sanitizeImageUrl(raw.image); } catch { image = ''; }
+  }
+  return {
+    productId: idStr,
+    skuCode: cleanLine(raw.skuCode, 80),
+    name,
+    brand: cleanLine(raw.brand, 140),
+    category: cleanLine(raw.category, 80),
+    spec: cleanLine(raw.spec, 140),
+    unit: cleanLine(raw.unit, 40),
+    refPrice,
+    sellPrice,
+    region: cleanLine(raw.region, 40),
+    status: cleanLine(raw.status, 40),
+    active: cleanText(raw.active, 2000),
+    indication: cleanText(raw.indication, 4000),
+    image,
+    regNumber: cleanLine(raw.regNumber, 80),
+    origin: cleanLine(raw.origin, 80),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function handlePublicOverlay(storage, workerOrigin = '') {
+  const [meta, itemsMap] = await Promise.all([
+    storage.get('seller:meta'),
+    getAllSellerItems(storage),
+  ]);
+  const items = {};
+  for (const [id, item] of Object.entries(itemsMap)) {
+    items[id] = toPublicOverlayItem(item, workerOrigin);
+  }
+  return Response.json(
+    {ok: true, version: meta?.version || 0, updatedAt: meta?.updatedAt || null, items},
+    {status: 200, headers: {'Cache-Control': 'public, max-age=5, stale-while-revalidate=30'}}
+  );
+}
+
+export async function handlePublicMedia(storage, mediaId) {
+  if (!/^[a-f0-9]{24}\.(?:webp|jpg|png|gif|avif)$/.test(mediaId || '')) {
+    return json({error: 'Ảnh không tồn tại.'}, 404);
+  }
+  const record = await storage.get('seller:media:' + mediaId);
+  if (!record?.bytes || !record?.mime) return json({error: 'Ảnh không tồn tại.'}, 404);
+  return new Response(record.bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': record.mime,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+async function checkSellerAuth(storage, authHeader) {
+  if (!/^Bearer [a-f0-9]{64}$/.test(authHeader || '')) {
+    throw new SellerError('Vui lòng đăng nhập Seller Center để tiếp tục.', 401);
+  }
+  const tokenHash = await sha256(authHeader.slice(7));
+  const session = await storage.get('seller-session:' + tokenHash);
+  if (!session || session.expiresAt <= Date.now()) {
+    if (session) await storage.delete('seller-session:' + tokenHash);
+    throw new SellerError('Phiên đăng nhập Seller Center đã hết hạn. Vui lòng đăng nhập lại.', 401);
+  }
+  return {session, tokenHash};
+}
+
+async function verifyAdminCredentials(storage, env, usernameInput, passwordInput) {
+  const configuredUser = cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80).toLowerCase();
+  const inputUser = cleanLine(usernameInput, 80).toLowerCase();
+  const acceptedUsers = new Set([configuredUser, 'admin', 'admin@antinpharma.vn', 'antinpharma']);
+  if (!inputUser || !acceptedUsers.has(inputUser)) return false;
+
+  const customAuth = await storage.get('seller:auth');
+  if (customAuth?.passwordHash) {
+    return verifyPasswordHash(passwordInput, customAuth.passwordHash);
+  }
+  if (!env.SELLER_ADMIN_PASSWORD) {
+    throw new SellerError('Seller Center chưa được cấu hình mật khẩu quản trị (SELLER_ADMIN_PASSWORD).', 503);
+  }
+  return sameSecret(env.SELLER_ADMIN_PASSWORD, String(passwordInput || ''));
+}
+
+export async function handleSellerAction({path, body, authHeader, clientKey, storage, state, env, fetchCatalogue, workerOrigin = ''}) {
+  if (path === '/seller/login') {
+    const rateKey = 'seller-rate:login:' + (clientKey || 'unknown');
+    const now = Date.now();
+    const rate = await storage.get(rateKey);
+    const active = rate && now - rate.time < LOGIN_WINDOW ? rate : {time: now, count: 0};
+    if (active.count >= MAX_LOGIN_ATTEMPTS) {
+      throw new SellerError('Bạn đã nhập sai quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+    }
+    const username = cleanLine(body?.username, 80);
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!username || !password) throw new SellerError('Vui lòng nhập tài khoản và mật khẩu quản trị.');
+    const valid = await verifyAdminCredentials(storage, env, username, password);
+    if (!valid) {
+      await storage.put(rateKey, {time: active.time, count: active.count + 1});
+      if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+      throw new SellerError('Tài khoản hoặc mật khẩu quản trị chưa đúng.', 401);
+    }
+    if (rate) await storage.delete(rateKey);
+    const token = randomHex(32);
+    const tokenHash = await sha256(token);
+    const expiresAt = now + SESSION_TTL;
+    const admin = {username: cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80), name: 'An Tín Pharma'};
+    await storage.put('seller-session:' + tokenHash, {admin, createdAt: now, expiresAt, time: now});
+    if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+    return json({ok: true, token, expiresAt, admin});
+  }
+
+  // Every other /seller/* route requires a valid admin session.
+  const {session, tokenHash} = await checkSellerAuth(storage, authHeader);
+
+  if (path === '/seller/me') {
+    return json({ok: true, admin: session.admin, expiresAt: session.expiresAt});
+  }
+
+  if (path === '/seller/logout') {
+    await storage.delete('seller-session:' + tokenHash);
+    return json({ok: true});
+  }
+
+  if (path === '/seller/password') {
+    const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    const valid = await verifyAdminCredentials(storage, env, session.admin.username, currentPassword);
+    if (!valid) throw new SellerError('Mật khẩu hiện tại chưa đúng.', 403);
+    const passwordHash = hashPassword(newPassword);
+    await state.blockConcurrencyWhile(async () => {
+      await storage.put('seller:auth', {passwordHash, updatedAt: new Date().toISOString()});
+      // Revoke all other sessions except the active one.
+      const sessions = await listPrefix(storage, 'seller-session:');
+      const others = sessions.map(([k]) => k).filter(k => k !== 'seller-session:' + tokenHash);
+      if (others.length) await storage.delete(others);
+    });
+    return json({ok: true});
+  }
+
+  if (path === '/seller/bootstrap') {
+    const [priceRecord, itemsMap, draftEntries, poolEntries, meta] = await Promise.all([
+      storage.get('prices:current'),
+      getAllSellerItems(storage),
+      listPrefix(storage, 'seller:draft:'),
+      listPrefix(storage, 'seller:pool:'),
+      storage.get('seller:meta'),
+    ]);
+    let baseProducts = null;
+    let catalogueError = null;
+    if (body?.includeCatalogue !== false && typeof fetchCatalogue === 'function' && env.CATALOGUE_URL) {
+      try {
+        baseProducts = await fetchCatalogue(env.CATALOGUE_URL);
+      } catch (err) {
+        catalogueError = err?.message || 'Chưa tải được catalogue gốc.';
+      }
+    }
+    const drafts = draftEntries.map(([, d]) => d).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return json({
+      ok: true,
+      admin: session.admin,
+      overlayVersion: meta?.version || 0,
+      overlayUpdatedAt: meta?.updatedAt || null,
+      pricesUpdatedAt: priceRecord?.updatedAt || null,
+      sheetPrices: priceRecord?.prices || {},
+      overrides: itemsMap,
+      drafts,
+      poolCount: poolEntries.length,
+      baseProducts,
+      catalogueError,
+    });
+  }
+
+  if (path === '/seller/product/save') {
+    const productId = validateProductId(body?.productId);
+    const result = await state.blockConcurrencyWhile(async () => {
+      const existing = await storage.get('seller:item:' + productId);
+      const item = validateSellerItem(body, existing);
+      await storage.put('seller:item:' + item.productId, item);
+      if (body?.draftId && /^[A-Za-z0-9_-]{1,64}$/.test(String(body.draftId))) {
+        await storage.delete('seller:draft:' + body.draftId);
+      }
+      const meta = await bumpOverlayMeta(storage);
+      return {item, meta};
+    });
+    return json({ok: true, item: result.item, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+  }
+
+  if (path === '/seller/product/reset') {
+    const productId = validateProductId(body?.productId);
+    const meta = await state.blockConcurrencyWhile(async () => {
+      await storage.delete('seller:item:' + productId);
+      return bumpOverlayMeta(storage);
+    });
+    return json({ok: true, productId, overlayVersion: meta.version, overlayUpdatedAt: meta.updatedAt});
+  }
+
+  if (path === '/seller/product/bulk') {
+    const action = cleanLine(body?.action, 40);
+    if (action === 'upsert_batch') {
+      const rawItems = Array.isArray(body?.items) ? body.items : [];
+      if (!rawItems.length || rawItems.length > MAX_BULK_ITEMS) {
+        throw new SellerError(`Mỗi lượt cập nhật hàng loạt cần từ 1 đến ${MAX_BULK_ITEMS} sản phẩm.`);
+      }
+      const result = await state.blockConcurrencyWhile(async () => {
+        const saved = [];
+        for (const raw of rawItems) {
+          const id = validateProductId(raw?.productId);
+          const existing = await storage.get('seller:item:' + id);
+          const item = validateSellerItem(raw, existing);
+          await storage.put('seller:item:' + item.productId, item);
+          saved.push(item);
+        }
+        const meta = await bumpOverlayMeta(storage);
+        return {saved, meta};
+      });
+      return json({ok: true, count: result.saved.length, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    }
+
+    const ids = Array.isArray(body?.productIds) ? [...new Set(body.productIds.map(validateProductId))] : [];
+    if (!ids.length || ids.length > MAX_BULK_ITEMS) {
+      throw new SellerError(`Chọn từ 1 đến ${MAX_BULK_ITEMS} sản phẩm để thao tác hàng loạt.`);
+    }
+
+    if (action === 'reset_override') {
+      const meta = await state.blockConcurrencyWhile(async () => {
+        await storage.delete(ids.map(id => 'seller:item:' + id));
+        return bumpOverlayMeta(storage);
+      });
+      return json({ok: true, count: ids.length, overlayVersion: meta.version, overlayUpdatedAt: meta.updatedAt});
+    }
+
+    if (action === 'set_status') {
+      const status = cleanLine(body?.status, 30);
+      if (!['in_stock', 'out_of_stock', 'hidden', 'visible'].includes(status)) {
+        throw new SellerError('Trạng thái cập nhật hàng loạt không hợp lệ.');
+      }
+      const result = await state.blockConcurrencyWhile(async () => {
+        const saved = [];
+        for (const id of ids) {
+          const existing = await storage.get('seller:item:' + id);
+          const patch = {productId: id, mode: existing?.mode || 'override'};
+          if (status === 'hidden') patch.visible = false;
+          else if (status === 'visible') patch.visible = true;
+          else {
+            patch.visible = true;
+            patch.stockMode = 'manual';
+            patch.availability = status;
+          }
+          const item = validateSellerItem(patch, existing);
+          await storage.put('seller:item:' + id, item);
+          saved.push(item);
+        }
+        const meta = await bumpOverlayMeta(storage);
+        return {saved, meta};
+      });
+      return json({ok: true, count: result.saved.length, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    }
+
+    if (action === 'set_price') {
+      const formatted = formatPriceVnd(body?.price, false);
+      const result = await state.blockConcurrencyWhile(async () => {
+        const saved = [];
+        for (const id of ids) {
+          const existing = await storage.get('seller:item:' + id);
+          const item = validateSellerItem({productId: id, mode: existing?.mode || 'override', priceMode: 'manual', price: formatted}, existing);
+          await storage.put('seller:item:' + id, item);
+          saved.push(item);
+        }
+        const meta = await bumpOverlayMeta(storage);
+        return {saved, meta};
+      });
+      return json({ok: true, count: result.saved.length, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    }
+
+    if (action === 'adjust_price') {
+      const percent = Number(body?.percent);
+      if (!Number.isFinite(percent) || percent < -90 || percent > 500 || percent === 0) {
+        throw new SellerError('Tỷ lệ điều chỉnh giá cần nằm trong khoảng -90% đến +500% (khác 0).');
+      }
+      const roundStep = [1, 100, 500, 1000].includes(Number(body?.roundStep)) ? Number(body.roundStep) : 100;
+      const result = await state.blockConcurrencyWhile(async () => {
+        const priceRecord = await storage.get('prices:current');
+        const sheetPrices = priceRecord?.prices || {};
+        const saved = [];
+        let skipped = 0;
+        for (const id of ids) {
+          const existing = await storage.get('seller:item:' + id);
+          const currentText = existing && (existing.mode === 'custom' || existing.priceMode === 'manual')
+            ? existing.price : sheetPrices[id];
+          const currentNum = parseVndNumber(currentText);
+          if (!currentNum) { skipped++; continue; }
+          const nextNum = Math.max(roundStep, Math.round((currentNum * (1 + percent / 100)) / roundStep) * roundStep);
+          const item = validateSellerItem({
+            productId: id,
+            mode: existing?.mode || 'override',
+            priceMode: 'manual',
+            price: nextNum,
+          }, existing);
+          await storage.put('seller:item:' + id, item);
+          saved.push(item);
+        }
+        const meta = saved.length ? await bumpOverlayMeta(storage) : ((await storage.get('seller:meta')) || {version: 0, updatedAt: null});
+        return {saved, skipped, meta};
+      });
+      return json({ok: true, count: result.saved.length, skipped: result.skipped, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    }
+
+    throw new SellerError('Hành động hàng loạt không được hỗ trợ.');
+  }
+
+  if (path === '/seller/draft/save') {
+    const draftId = cleanLine(body?.draftId || ('draft-' + randomHex(6)), 64);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(draftId)) throw new SellerError('Mã bản nháp không hợp lệ.');
+    const draft = {
+      draftId,
+      productId: cleanLine(body?.productId, 40),
+      mode: body?.mode === 'override' ? 'override' : 'custom',
+      name: cleanLine(body?.name, 220),
+      brand: cleanLine(body?.brand, 140),
+      category: cleanLine(body?.category, 80),
+      spec: cleanLine(body?.spec, 140),
+      price: cleanLine(body?.price, 60),
+      priceMode: body?.priceMode === 'auto' ? 'auto' : 'manual',
+      stockMode: body?.stockMode === 'auto' ? 'auto' : 'manual',
+      availability: VALID_AVAILABILITY.has(body?.availability) ? body.availability : 'in_stock',
+      visible: body?.visible !== false,
+      active: cleanText(body?.active, 2000),
+      indication: cleanText(body?.indication, 4000),
+      image: cleanLine(body?.image, 600),
+      group: cleanLine(body?.group, 50),
+      departments: Array.isArray(body?.departments) ? body.departments.map(d => cleanLine(d, 40)).filter(Boolean).slice(0, 15) : [],
+      regNumber: cleanLine(body?.regNumber, 80),
+      origin: cleanLine(body?.origin, 80),
+      skuCode: cleanLine(body?.skuCode, 80),
+      note: cleanText(body?.note, 1000),
+      updatedAt: new Date().toISOString(),
+    };
+    await storage.put('seller:draft:' + draftId, draft);
+    return json({ok: true, draft});
+  }
+
+  if (path === '/seller/draft/delete') {
+    const draftId = cleanLine(body?.draftId, 64);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(draftId)) throw new SellerError('Mã bản nháp không hợp lệ.');
+    await storage.delete('seller:draft:' + draftId);
+    return json({ok: true, draftId});
+  }
+
+  if (path === '/seller/media/upload') {
+    const bytes = decodeBase64Bytes(body?.dataBase64);
+    const {ext, mime} = detectImageType(bytes);
+    const mediaHash = await sha256(bytes);
+    const mediaId = `${mediaHash.slice(0, 24)}.${ext}`;
+    await storage.put('seller:media:' + mediaId, {mime, bytes, size: bytes.length, createdAt: new Date().toISOString()});
+    const mediaPath = `/media/${mediaId}`;
+    const url = workerOrigin ? `${workerOrigin}${mediaPath}` : mediaPath;
+    return json({ok: true, mediaId, path: mediaPath, url, mime, size: bytes.length});
+  }
+
+  if (path === '/seller/pool/import') {
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const replace = body?.replace === true;
+    if (!replace && (!rawItems.length || rawItems.length > MAX_BULK_ITEMS)) {
+      throw new SellerError(`Mỗi lượt nhập kho tham khảo cần từ 1 đến ${MAX_BULK_ITEMS} dòng.`);
+    }
+    if (rawItems.length > MAX_BULK_ITEMS) {
+      throw new SellerError(`Tối đa ${MAX_BULK_ITEMS} sản phẩm mỗi lượt nhập.`);
+    }
+    const result = await state.blockConcurrencyWhile(async () => {
+      if (replace) {
+        const existingKeys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k);
+        for (let i = 0; i < existingKeys.length; i += 128) {
+          await storage.delete(existingKeys.slice(i, i + 128));
+        }
+      }
+      let imported = 0;
+      let skipped = 0;
+      for (const raw of rawItems) {
+        const valid = validatePoolItem(raw);
+        if (!valid) { skipped++; continue; }
+        await storage.put('seller:pool:' + valid.productId, valid);
+        imported++;
+      }
+      const total = (await listPrefix(storage, 'seller:pool:')).length;
+      return {imported, skipped, total};
+    });
+    return json({ok: true, ...result});
+  }
+
+  if (path === '/seller/pool/search') {
+    const query = stripAccents(cleanLine(body?.q, 120));
+    const page = Math.max(1, Number.parseInt(body?.page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(5, Number.parseInt(body?.pageSize, 10) || 10));
+    const entries = await listPrefix(storage, 'seller:pool:');
+    const matched = [];
+    for (const [, item] of entries) {
+      if (!item) continue;
+      if (!query) {
+        matched.push(item);
+        continue;
+      }
+      const hay = stripAccents([item.productId, item.skuCode, item.name, item.brand, item.active, item.spec, item.category].join(' '));
+      if (hay.includes(query)) matched.push(item);
+    }
+    const start = (page - 1) * pageSize;
+    return json({
+      ok: true,
+      total: matched.length,
+      poolTotal: entries.length,
+      page,
+      pageSize,
+      items: matched.slice(start, start + pageSize),
+    });
+  }
+
+  if (path === '/seller/pool/clear') {
+    const deleted = await state.blockConcurrencyWhile(async () => {
+      const keys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k);
+      for (let i = 0; i < keys.length; i += 128) {
+        await storage.delete(keys.slice(i, i + 128));
+      }
+      return keys.length;
+    });
+    return json({ok: true, deleted});
+  }
+
+  if (path === '/seller/orders') {
+    const limit = Math.min(100, Math.max(1, Number.parseInt(body?.limit, 10) || 50));
+    const entries = await listPrefix(storage, 'history:');
+    const orders = entries
+      .map(([key, record]) => {
+        const accountId = decodeURIComponent(key.split(':')[1] || '');
+        return {accountId, ...record};
+      })
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, limit);
+    return json({ok: true, total: entries.length, orders});
+  }
+
+  throw new SellerError('Không tìm thấy chức năng Seller Center.', 404);
+}
