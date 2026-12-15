@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#ea5a2a">
   <title>An Tín Pharma — Seller Center</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261215-1">
+  <link rel="stylesheet" href="styles.css?v=20261215-misa-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -230,6 +230,10 @@
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="adjust_price">% Đổi giá</button>
                   <button class="btn btn-sm btn-danger-outline" type="button" data-bulk="reset">↺ Khôi phục Sheet</button>
                 </div>
+                <div id="bulkMisaButtons" class="bulk-buttons" hidden>
+                  <button class="btn btn-sm btn-primary" type="button" id="bulkMisaPublishBtn">🚀 Đăng bán hàng loạt lên web</button>
+                  <button class="btn btn-sm btn-ghost" type="button" id="clearMisaSelectionBtn">Bỏ chọn</button>
+                </div>
               </div>
               <div class="toolbar-right">
                 <button id="exportCsvBtn" class="btn btn-outline" type="button">↓ Tải xuống CSV</button>
@@ -241,9 +245,19 @@
 
           <div class="table-card card">
             <div class="status-tabs" id="productStatusTabs" role="tablist" aria-label="Lọc theo trạng thái sản phẩm"></div>
+            <div class="misa-subbar" id="misaSubbar" hidden>
+              <div class="misa-pills" id="misaFilterPills"></div>
+              <div class="misa-subbar-right">
+                <select id="misaWarehouseFilter" aria-label="Lọc theo kho MISA">
+                  <option value="all">Tất cả kho MISA</option>
+                </select>
+                <span id="misaUpdatedMeta" class="misa-meta-text"></span>
+                <button id="refreshMisaBtn" class="btn btn-outline btn-sm" type="button">↻ Đồng bộ MISA</button>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
-                <thead>
+                <thead id="productTableHead">
                   <tr>
                     <th class="col-check"><input id="selectAllRows" type="checkbox" aria-label="Chọn tất cả trang này"></th>
                     <th class="col-stt">STT</th>
@@ -702,6 +716,7 @@
           <div class="picker-scope" role="tablist">
             <button type="button" class="scope-tab active" data-scope="all">Tất cả</button>
             <button type="button" class="scope-tab" data-scope="catalog">Danh mục An Tín</button>
+            <button type="button" class="scope-tab" data-scope="misa">Kho MISA (<span id="pickerMisaCount">0</span>)</button>
             <button type="button" class="scope-tab" data-scope="pool">Kho Thuocsi (<span id="pickerPoolCount">0</span>)</button>
           </div>
         </div>
@@ -789,6 +804,6 @@
   <script src="config.js?v=20261215-1"></script>
   <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
   <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
-  <script type="module" src="app.js?v=20261215-1"></script>
+  <script type="module" src="app.js?v=20261215-misa-1"></script>
 </body>
 </html>

@@ -4,6 +4,7 @@ import worker, {OrderReceiver} from './orders.mjs';
 import {
   validateProductId, formatPriceVnd, sanitizeImageUrl, detectImageType,
   toPublicOverlayItem, mergePricesWithSeller, mergeCatalogueWithSeller,
+  parseMisaInventoryCsv,
 } from './seller.mjs';
 
 function makeStorage(initial = []) {
@@ -347,4 +348,54 @@ test('media upload, bulk actions, drafts and reference pool search work end-to-e
   assert.equal(mergedCat[0].image, 'https://cdn-gcs.thuocsi.vn/new.webp');
   assert.equal(mergedCat[0].imageThumb, '');
   assert.equal(toPublicOverlayItem({productId: '1', mode: 'custom', price: '50.000đ', note: 'secret'}).price, undefined);
+});
+
+test('MISA inventory endpoint requires admin auth, parses TongHop_SKU + GiaTon_API and caches cleanly', async t => {
+  const summaryCsv = [
+    'Mã hàng,Tên hàng,ĐVT,SL tồn (API),Giá trị tồn (API),Đơn giá vốn tồn (API),Đơn giá gốc (API),Đơn giá nhập thực tế,Ngày nhập gần nhất,Đơn giá hóa đơn,Đơn giá bán gần nhất,Ngày xuất gần nhất,Giá XK TB 30 ngày,Giá XK TB 60 ngày,Giá NK TB 30 ngày,Giá NK TB 60 ngày,Giá NK TB 90 ngày,SL xuất 30 ngày,SL xuất 60 ngày,Hạn SD gần nhất',
+    '7361,"Cefuroxim 500mg Vidipha (h/100v)",Hộp,11.070,2.635.871.543,238.109,238.145,238.145,30/10/2026,280.000,242.762,14/12/2026,238.109,238.109,,238.109,238.109,913,913,17/09/2029',
+    '009,"L-ornithine, hộp mềm (h/60v)",Hộp,0,0,75.000,72.685,,,,,,,,,,,,0,0,',
+  ].join('\n');
+  const detailCsv = [
+    'Mã hàng,Tên hàng,ĐVT,Kho,Số lô,Hạn SD,SL tồn,Giá trị tồn,Đơn giá vốn tồn (API),Đơn giá gốc (API),Giá bán 1 (API),Cập nhật lúc',
+    '7361,"Cefuroxim 500mg Vidipha (h/100v)",Hộp,"Kho Vật tư y tế + Thuốc",LO1,17/09/2029,11.070,2.635.871.543,238.109,238.145,,15/12/2026 12:10',
+    '009,"L-ornithine, hộp mềm (h/60v)",Hộp,"Kho Thực phẩm chức năng + Mỹ phẩm",,,0,0,75.000,72.685,,15/12/2026 12:10',
+  ].join('\n');
+
+  const parsed = parseMisaInventoryCsv(summaryCsv, detailCsv);
+  assert.equal(parsed.total, 2);
+  assert.equal(parsed.inStockCount, 1);
+  assert.equal(parsed.updatedAt, '15/12/2026 12:10');
+  assert.equal(parsed.items[0].code, '7361');
+  assert.equal(parsed.items[0].stock, 11070);
+  assert.equal(parsed.items[0].costPrice, 238109);
+  assert.equal(parsed.items[0].lastSellPrice, 242762);
+  assert.deepEqual(parsed.items[0].warehouses, ['Kho Vật tư y tế + Thuốc']);
+  assert.equal(parsed.items[1].name, 'L-ornithine, hộp mềm (h/60v)');
+
+  let fetches = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    fetches++;
+    if (String(url).includes('gid=1348180310')) return new Response(summaryCsv);
+    if (String(url).includes('gid=838681155')) return new Response(detailCsv);
+    return new Response('not found', {status: 404});
+  });
+
+  const st = makeStorage();
+  const {env} = makeEnv(st, {MISA_SHEET_ID: '1fxi9eZOEHIfXnhJiXmzj8sBtdUQz-EQMqoOz1P-1_OE', MISA_SUMMARY_GID: '1348180310', MISA_DETAIL_GID: '838681155'});
+
+  // Must require Seller Center admin login
+  assert.equal((await sellerPost(env, '/seller/misa', {})).status, 401);
+
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+  const res1 = await (await sellerPost(env, '/seller/misa', {refresh: true}, token)).json();
+  assert.equal(res1.ok, true);
+  assert.equal(res1.total, 2);
+  assert.equal(res1.cached, false);
+  assert.equal(fetches, 2);
+
+  // Second call hits cache without extra fetches
+  const res2 = await (await sellerPost(env, '/seller/misa', {}, token)).json();
+  assert.equal(res2.cached, true);
+  assert.equal(fetches, 2);
 });

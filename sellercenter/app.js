@@ -50,6 +50,17 @@ const state = {
   importNormalized: null,
   // Orders cache
   orders: null,
+  // MISA inventory catalog
+  misaItems: [],
+  misaMap: new Map(),
+  misaWarehouses: [],
+  misaUpdatedAt: '',
+  misaLoading: false,
+  misaLoaded: false,
+  misaError: '',
+  misaFilter: 'all', // 'all' | 'in_stock' | 'not_on_web' | 'on_web' | 'zero'
+  misaWarehouse: 'all',
+  selectedMisaCodes: new Set(),
 };
 
 const $ = id => document.getElementById(id);
@@ -266,6 +277,7 @@ function updateSidebarBadges() {
   $('navDraftsCount').textContent = state.drafts.length;
   $('importPoolBadge').textContent = state.poolCount;
   $('pickerPoolCount').textContent = state.poolCount;
+  if ($('pickerMisaCount')) $('pickerMisaCount').textContent = state.misaItems.length;
   $('liveStatusText').textContent = state.overlayVersion ? `Realtime · v${state.overlayVersion}` : 'Realtime';
   $('sidebarVersion').textContent = state.overlayUpdatedAt
     ? `Cập nhật: ${formatDateTime(state.overlayUpdatedAt)}`
@@ -312,11 +324,105 @@ async function loadBootstrap({silent = false} = {}) {
     rebuildProducts();
     renderCurrentView();
     if (boot.catalogueError) toast(`Cảnh báo: ${boot.catalogueError}`, 'err');
+    // Load MISA full inventory in background so the "Kho MISA" tab count & stock hints are ready immediately.
+    void loadMisaInventory({refresh: false, silent: true});
   } catch (err) {
     toast(err.message || 'Không tải được dữ liệu Seller Center.', 'err');
   } finally {
     $('globalLoading').hidden = true;
   }
+}
+
+async function loadMisaInventory({refresh = false, silent = false} = {}) {
+  if (state.misaLoading) return;
+  state.misaLoading = true;
+  state.misaError = '';
+  if (state.view === 'products' && state.statusTab === 'misa') renderProductList();
+  try {
+    const res = await apiPost('/seller/misa', {refresh});
+    state.misaItems = (res.items || []).map(item => ({
+      ...item,
+      haystack: stripAccents([item.code, item.name, item.unit, ...(item.warehouses || [])].join(' ')),
+    }));
+    state.misaMap = new Map(state.misaItems.map(item => [String(item.code), item]));
+    state.misaWarehouses = Array.isArray(res.warehouses) ? res.warehouses : [];
+    state.misaUpdatedAt = res.updatedAt || '';
+    state.misaLoaded = true;
+
+    const whSel = $('misaWarehouseFilter');
+    if (whSel) {
+      const prev = state.misaWarehouse;
+      whSel.innerHTML = '<option value="all">Tất cả kho MISA</option>' +
+        state.misaWarehouses.map(w => `<option value="${esc(w)}">${esc(w)}</option>`).join('');
+      whSel.value = state.misaWarehouses.includes(prev) ? prev : 'all';
+    }
+    updateSidebarBadges();
+    renderCurrentView();
+    if (refresh && !silent) toast(`Đã đồng bộ ${state.misaItems.length.toLocaleString('vi-VN')} sản phẩm từ kho MISA.`);
+  } catch (err) {
+    state.misaError = err.message || 'Không tải được dữ liệu kho MISA.';
+    if (!silent) toast(state.misaError, 'err');
+    if (state.view === 'products' && state.statusTab === 'misa') renderProductList();
+  } finally {
+    state.misaLoading = false;
+  }
+}
+
+function guessCategoryFromMisa(item) {
+  const wh = stripAccents((item.warehouses || []).join(' '));
+  const name = stripAccents(item.name || '');
+  if (wh.includes('thuc pham chuc nang') || wh.includes('my pham')) {
+    if (/(sua rua mat|kem chong nang|kem duong|toner|serum|dau goi|sua tam|duong am|son|nuoc tay trang)/.test(name)) {
+      return 'Dược mỹ phẩm';
+    }
+    return 'Thực phẩm chức năng';
+  }
+  if (wh.includes('khuyen mai')) return 'Hàng tiêu dùng';
+  if (/(bang ca nhan|gac|que thu|bom tiem|khau trang|nhiet ke|may do|bong y te|nuoc muoi)/.test(name)) {
+    return 'Thiết bị và vật tư y tế';
+  }
+  return 'Thuốc kê đơn';
+}
+
+function misaItemToEditorProduct(item) {
+  const existing = state.productMap.get(String(item.code));
+  if (existing) return existing;
+  const suggestedPrice = item.lastSellPrice > 0
+    ? Math.max(100, Math.round(item.lastSellPrice / 100) * 100).toLocaleString('vi-VN') + 'đ'
+    : '';
+  const noteParts = [`MISA tồn: ${item.stock.toLocaleString('vi-VN')} ${item.unit || ''}`.trim()];
+  if (item.costPrice > 0) noteParts.push(`Giá vốn MISA: ${item.costPrice.toLocaleString('vi-VN')}đ`);
+  if (item.nearestExpiry) noteParts.push(`HSD: ${item.nearestExpiry}`);
+  return {
+    productId: String(item.code),
+    name: item.name,
+    brand: '',
+    category: guessCategoryFromMisa(item),
+    spec: item.unit || '',
+    sellPrice: suggestedPrice,
+    availability: item.stock > 0 ? 'in_stock' : 'out_of_stock',
+    visible: true,
+    note: noteParts.join(' · '),
+  };
+}
+
+function exportMisaToCsv(items) {
+  const headers = ['ma_hang', 'ten_hang', 'dvt', 'sl_ton_misa', 'don_gia_von_ton', 'don_gia_ban_gan_nhat', 'sl_xuat_30_ngay', 'han_sd_gan_nhat', 'kho_misa', 'trang_thai_web', 'gia_tren_web'];
+  const escapeCell = v => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const lines = [headers.join(',')];
+  for (const item of items) {
+    const onWeb = state.productMap.get(String(item.code));
+    const webStatus = !onWeb ? 'Chưa đăng bán' : !onWeb.visible ? 'Ngưng bán' : onWeb.availability === 'out_of_stock' ? 'Tạm hết hàng' : 'Đang bán';
+    lines.push([
+      item.code, item.name, item.unit, item.stock, item.costPrice || '',
+      item.lastSellPrice || '', item.sold30d || 0, item.nearestExpiry || '',
+      (item.warehouses || []).join('; '), webStatus, onWeb ? onWeb.resolvedPrice : '',
+    ].map(escapeCell).join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 // ============================================================
@@ -385,7 +491,7 @@ function renderDashboard() {
     {label: 'Tạm hết hàng', value: outOfStock, sub: 'Hiện nhãn Hết hàng', cls: 'kpi-amber', tab: 'out_of_stock'},
     {label: 'Ngưng bán (Đã ẩn)', value: hiddenCount, sub: 'Không hiện trên web', cls: 'kpi-slate', tab: 'hidden'},
     {label: 'Tự thêm & Ghi đè', value: managed, sub: 'Bảo vệ khỏi Sheet sync', cls: 'kpi-brand', tab: 'managed'},
-    {label: 'Kho tra cứu Thuocsi', value: state.poolCount, sub: 'Sẵn sàng chọn bán', cls: 'kpi-blue', jump: 'import'},
+    {label: 'Danh mục kho MISA', value: state.misaItems.length, sub: `${state.misaItems.filter(i => i.stock > 0).length.toLocaleString('vi-VN')} mã còn tồn`, cls: 'kpi-blue', tab: 'misa'},
   ].map(k => `
     <button type="button" class="kpi-card ${k.cls}" ${k.tab ? `data-filter-tab="${k.tab}"` : `data-view-jump="${k.jump}"`}>
       <span class="kpi-label">${esc(k.label)}</span>
@@ -435,6 +541,7 @@ function renderSyncRows() {
     <div class="sync-row"><span>Nhãn nguồn Data sàn</span><strong>${esc(s?.sourceLabel || 'Không rõ')}</strong></div>
     <div class="sync-row"><span>Bảng giá riêng tư (Worker)</span><strong>${esc(formatDateTime(state.pricesUpdatedAt))}</strong></div>
     <div class="sync-row"><span>Lớp ghi đè Seller Center</span><strong>v${state.overlayVersion} · ${esc(formatDateTime(state.overlayUpdatedAt))}</strong></div>
+    <div class="sync-row"><span>Kho MISA AMIS</span><strong>${state.misaLoaded ? `${state.misaItems.length.toLocaleString('vi-VN')} mã · ${esc(state.misaUpdatedAt || 'Đã tải')}` : 'Đang tải…'}</strong></div>
   `;
 }
 
@@ -494,14 +601,40 @@ function renderProductList() {
     ['no_price', 'Thiếu giá (Liên hệ)'],
     ['missing_info', 'Thiếu ảnh / mô tả'],
     ['managed', 'Tự thêm & Ghi đè'],
+    ['misa', 'Kho MISA'],
   ];
 
+  const misaSearchMatched = getMisaSearchMatched();
   $('productStatusTabs').innerHTML = tabDefs.map(([id, label]) => {
-    const count = baseMatched.filter(p => matchesStatusTab(p, id)).length;
-    return `<button type="button" role="tab" class="status-tab ${state.statusTab === id ? 'active' : ''}" data-status-tab="${id}" aria-selected="${state.statusTab === id}">
+    const isMisa = id === 'misa';
+    const count = isMisa
+      ? (state.misaLoaded ? misaSearchMatched.length : (state.misaLoading ? '…' : 0))
+      : baseMatched.filter(p => matchesStatusTab(p, id)).length;
+    return `<button type="button" role="tab" class="status-tab ${isMisa ? 'status-tab-misa' : ''} ${state.statusTab === id ? 'active' : ''}" data-status-tab="${id}" aria-selected="${state.statusTab === id}">
       <span>${esc(label)}</span><span class="tab-count">${count}</span>
     </button>`;
   }).join('');
+
+  const isMisaTab = state.statusTab === 'misa';
+  $('misaSubbar').hidden = !isMisaTab;
+  $('filterCategory').disabled = isMisaTab;
+  $('filterSource').disabled = isMisaTab;
+
+  if (isMisaTab) {
+    renderMisaTable(misaSearchMatched);
+    return;
+  }
+
+  $('productTableHead').innerHTML = `<tr>
+    <th class="col-check"><input id="selectAllRows" type="checkbox" aria-label="Chọn tất cả trang này"></th>
+    <th class="col-stt">STT</th>
+    <th class="col-product">Tên sản phẩm - Quy cách</th>
+    <th class="col-category">Danh mục &amp; Nhóm</th>
+    <th class="col-price">Giá bán (VNĐ)</th>
+    <th class="col-source">Nguồn đồng bộ</th>
+    <th class="col-status">Trạng thái bán</th>
+    <th class="col-actions">Hành động</th>
+  </tr>`;
 
   const filtered = baseMatched.filter(p => matchesStatusTab(p, state.statusTab));
   const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
@@ -516,6 +649,10 @@ function renderProductList() {
     tbody.innerHTML = pageItems.map((p, idx) => {
       const checked = state.selectedIds.has(p.productId);
       const isEditingPrice = state.inlinePriceId === p.productId;
+      const misaInfo = state.misaMap.get(p.productId);
+      const misaHintHtml = misaInfo
+        ? `<span class="misa-stock-hint ${misaInfo.stock > 0 ? '' : 'is-zero'}" title="Tồn thực tế trên MISA AMIS">MISA: ${misaInfo.stock.toLocaleString('vi-VN')}</span>`
+        : '';
       const priceDiffHint = p.inSheet && p.priceMode === 'manual' && p.sheetPrice && p.sheetPrice !== p.resolvedPrice
         ? `<span class="sheet-ref-hint">Sheet: ${esc(p.sheetPrice)}</span>` : '';
       const priceCellHtml = isEditingPrice
@@ -543,6 +680,7 @@ function renderProductList() {
               <button type="button" class="prod-title" data-edit-id="${esc(p.productId)}">${esc(p.name)}</button>
               <div class="prod-meta">
                 <button type="button" class="id-chip" data-copy-id="${esc(p.productId)}" title="Bấm để sao chép ID">ID: ${esc(p.productId)}</button>
+                ${misaHintHtml}
                 ${p.brand ? `<span>${esc(p.brand)}</span>` : ''}
                 ${p.spec ? `<span>· ${esc(p.spec)}</span>` : ''}
               </div>
@@ -584,8 +722,11 @@ function renderProductList() {
   const pageIds = pageItems.map(p => p.productId);
   const allChecked = pageIds.length > 0 && pageIds.every(id => state.selectedIds.has(id));
   const someChecked = pageIds.some(id => state.selectedIds.has(id));
-  $('selectAllRows').checked = allChecked;
-  $('selectAllRows').indeterminate = someChecked && !allChecked;
+  const selectAllEl = $('selectAllRows');
+  if (selectAllEl) {
+    selectAllEl.checked = allChecked;
+    selectAllEl.indeterminate = someChecked && !allChecked;
+  }
   updateBulkBar();
 
   if (state.inlinePriceId) {
@@ -594,11 +735,149 @@ function renderProductList() {
   }
 }
 
+function getMisaSearchMatched() {
+  const q = state.search ? stripAccents(state.search) : '';
+  return state.misaItems.filter(item => {
+    if (state.misaWarehouse !== 'all' && !(item.warehouses || []).includes(state.misaWarehouse)) return false;
+    if (q && !item.haystack.includes(q)) return false;
+    return true;
+  });
+}
+
+function matchesMisaSubFilter(item, subFilter) {
+  if (subFilter === 'in_stock') return item.stock > 0;
+  if (subFilter === 'zero') return item.stock <= 0;
+  if (subFilter === 'not_on_web') return !state.productMap.has(String(item.code));
+  if (subFilter === 'on_web') return state.productMap.has(String(item.code));
+  return true;
+}
+
+function renderMisaTable(baseMisa) {
+  $('productTableHead').innerHTML = `<tr>
+    <th class="col-check"><input id="selectAllRows" type="checkbox" aria-label="Chọn tất cả trang này"></th>
+    <th class="col-stt">STT</th>
+    <th class="col-product">Mã &amp; Tên hàng (Kho MISA)</th>
+    <th class="col-price">Tồn kho &amp; Hạn SD</th>
+    <th class="col-price">Giá vốn / Bán gần nhất</th>
+    <th class="col-status">Trạng thái trên web</th>
+    <th class="col-actions" style="width:170px">Thao tác</th>
+  </tr>`;
+
+  const pills = [
+    ['all', 'Tất cả kho MISA'],
+    ['in_stock', 'Còn tồn > 0'],
+    ['not_on_web', 'Chưa lên web'],
+    ['on_web', 'Đã có trên web'],
+    ['zero', 'Hết tồn (= 0)'],
+  ];
+  $('misaFilterPills').innerHTML = pills.map(([id, label]) => {
+    const cnt = baseMisa.filter(item => matchesMisaSubFilter(item, id)).length;
+    return `<button type="button" class="misa-pill ${state.misaFilter === id ? 'active' : ''}" data-misa-filter="${id}">
+      <span>${esc(label)}</span><b>(${cnt.toLocaleString('vi-VN')})</b>
+    </button>`;
+  }).join('');
+
+  $('misaUpdatedMeta').textContent = state.misaUpdatedAt
+    ? `Đồng bộ MISA: ${state.misaUpdatedAt}`
+    : (state.misaLoading ? 'Đang tải kho MISA…' : '');
+
+  const tbody = $('productTableBody');
+  if (state.misaLoading && !state.misaLoaded) {
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><strong>Đang tải toàn bộ danh mục kho MISA…</strong>Vui lòng đợi 1–2 giây để đồng bộ từ Google Sheet MISA AMIS.</div></td></tr>';
+    $('productTableSummary').textContent = 'Đang tải…';
+    updateBulkBar();
+    return;
+  }
+  if (state.misaError && !state.misaItems.length) {
+    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><strong>Chưa tải được danh mục kho MISA</strong>${esc(state.misaError)}</div></td></tr>`;
+    $('productTableSummary').textContent = '0 sản phẩm';
+    updateBulkBar();
+    return;
+  }
+
+  const filtered = baseMisa.filter(item => matchesMisaSubFilter(item, state.misaFilter));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
+  if (state.page > totalPages) state.page = totalPages;
+  const start = (state.page - 1) * state.pageSize;
+  const pageItems = filtered.slice(start, start + state.pageSize);
+
+  if (!pageItems.length) {
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><strong>Không có sản phẩm MISA nào khớp bộ lọc</strong>Thử đổi từ khóa hoặc chọn lại bộ lọc kho MISA.</div></td></tr>';
+  } else {
+    tbody.innerHTML = pageItems.map((item, idx) => {
+      const code = String(item.code);
+      const onWeb = state.productMap.get(code);
+      const checked = state.selectedMisaCodes.has(code);
+      const imgUrl = onWeb ? resolveImgUrl(onWeb.imageThumb || onWeb.image) : '';
+      const whTags = (item.warehouses || []).map(w => `<span class="misa-wh-tag">${esc(w)}</span>`).join('');
+      const costText = item.costPrice > 0 ? `${item.costPrice.toLocaleString('vi-VN')}đ` : (item.basePrice > 0 ? `${item.basePrice.toLocaleString('vi-VN')}đ` : '—');
+      const sellText = item.lastSellPrice > 0 ? `${item.lastSellPrice.toLocaleString('vi-VN')}đ` : '—';
+      const webColHtml = onWeb
+        ? `${statusBadge(onWeb)}<div class="misa-submeta">Web: <strong>${esc(onWeb.resolvedPrice)}</strong></div>`
+        : '<span class="pill pill-slate">Chưa đăng bán</span>';
+      const actionHtml = !onWeb
+        ? `<button type="button" class="btn btn-primary btn-sm" data-misa-publish="${esc(code)}">+ Đăng lên web</button>`
+        : `${onWeb.sellState !== 'in_stock' && item.stock > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-misa-reopen="${esc(code)}">Mở bán</button>` : ''}
+           <button type="button" class="btn btn-outline btn-sm" data-edit-id="${esc(code)}">Sửa web</button>`;
+      return `<tr>
+        <td class="col-check"><input type="checkbox" data-misa-check="${esc(code)}" ${checked ? 'checked' : ''} aria-label="Chọn ${esc(item.name)}"></td>
+        <td class="col-stt">${start + idx + 1}</td>
+        <td class="col-product">
+          <div class="prod-cell">
+            <div class="prod-thumb">${imgUrl ? `<img src="${esc(imgUrl)}" alt="" loading="lazy">` : 'MISA'}</div>
+            <div class="prod-info">
+              <strong style="display:block;color:var(--text);line-height:1.35">${esc(item.name)}</strong>
+              <div class="prod-meta">
+                <button type="button" class="id-chip" data-copy-id="${esc(code)}" title="Bấm để sao chép mã">Mã: ${esc(code)}</button>
+                ${item.unit ? `<span>${esc(item.unit)}</span>` : ''}
+                ${whTags}
+              </div>
+            </div>
+          </div>
+        </td>
+        <td class="col-price">
+          <div class="misa-stock-val ${item.stock > 0 ? '' : 'is-zero'}">${item.stock.toLocaleString('vi-VN')} ${esc(item.unit || '')}</div>
+          <div class="misa-submeta">${item.nearestExpiry ? `HSD: ${esc(item.nearestExpiry)}` : 'Chưa có HSD'}${item.sold30d > 0 ? ` · Xuất 30N: ${item.sold30d.toLocaleString('vi-VN')}` : ''}</div>
+        </td>
+        <td class="col-price">
+          <div class="misa-price-stack">
+            <span>Vốn: <strong>${esc(costText)}</strong></span>
+            <span>Bán gần nhất: <strong>${esc(sellText)}</strong></span>
+          </div>
+        </td>
+        <td class="col-status">${webColHtml}</td>
+        <td class="col-actions">
+          <div class="row-actions">${actionHtml}</div>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  $('productTableSummary').textContent = filtered.length
+    ? `Hiển thị ${start + 1}–${Math.min(start + pageItems.length, filtered.length)} trong ${filtered.length.toLocaleString('vi-VN')} sản phẩm kho MISA`
+    : '0 sản phẩm';
+  $('productPageIndicator').textContent = `${state.page} / ${totalPages}`;
+  $('prevProductPage').disabled = state.page <= 1;
+  $('nextProductPage').disabled = state.page >= totalPages;
+
+  const pageCodes = pageItems.map(i => String(i.code));
+  const allChecked = pageCodes.length > 0 && pageCodes.every(c => state.selectedMisaCodes.has(c));
+  const someChecked = pageCodes.some(c => state.selectedMisaCodes.has(c));
+  const selectAllEl = $('selectAllRows');
+  if (selectAllEl) {
+    selectAllEl.checked = allChecked;
+    selectAllEl.indeterminate = someChecked && !allChecked;
+  }
+  updateBulkBar();
+}
+
 function updateBulkBar() {
-  const n = state.selectedIds.size;
+  const isMisa = state.statusTab === 'misa';
+  const n = isMisa ? state.selectedMisaCodes.size : state.selectedIds.size;
   $('selectedCountBadge').hidden = n === 0;
-  $('bulkActionButtons').hidden = n === 0;
-  $('selectedCountBadge').textContent = `Đã chọn ${n} sản phẩm`;
+  $('bulkActionButtons').hidden = isMisa || n === 0;
+  $('bulkMisaButtons').hidden = !isMisa || n === 0;
+  $('selectedCountBadge').textContent = isMisa ? `Đã chọn ${n} mã MISA` : `Đã chọn ${n} sản phẩm`;
 }
 
 async function saveQuickStatus(productId, nextState) {
@@ -912,12 +1191,19 @@ async function refreshPickerResults() {
   let total = 0;
 
   if (state.pickerScope === 'pool') {
-    rows = state.pickerPoolItems.map(item => ({...item, _fromPool: true}));
+    rows = state.pickerPoolItems.map(item => ({...item, _pickSource: 'pool'}));
     total = state.pickerPoolTotal;
+  } else if (state.pickerScope === 'misa') {
+    const misaMatches = state.misaItems
+      .filter(i => !qNorm || i.haystack.includes(qNorm))
+      .map(i => ({...misaItemToEditorProduct(i), _pickSource: 'misa', _misaStock: i.stock}));
+    total = misaMatches.length;
+    const start = (state.pickerPage - 1) * state.pickerPageSize;
+    rows = misaMatches.slice(start, start + state.pickerPageSize);
   } else {
     const catMatches = state.products
       .filter(p => !qNorm || p.haystack.includes(qNorm))
-      .map(p => ({...p, _fromPool: false}));
+      .map(p => ({...p, _pickSource: 'catalog'}));
 
     if (state.pickerScope === 'catalog') {
       total = catMatches.length;
@@ -927,8 +1213,11 @@ async function refreshPickerResults() {
       const seen = new Set(catMatches.map(p => p.productId));
       const poolOnly = state.pickerPoolItems
         .filter(item => !seen.has(String(item.productId)))
-        .map(item => ({...item, _fromPool: true}));
-      const combined = [...catMatches, ...poolOnly];
+        .map(item => { seen.add(String(item.productId)); return {...item, _pickSource: 'pool'}; });
+      const misaOnly = state.misaItems
+        .filter(item => !seen.has(String(item.code)) && (!qNorm || item.haystack.includes(qNorm)))
+        .map(item => ({...misaItemToEditorProduct(item), _pickSource: 'misa', _misaStock: item.stock}));
+      const combined = [...catMatches, ...poolOnly, ...misaOnly];
       total = combined.length;
       const start = (state.pickerPage - 1) * state.pickerPageSize;
       rows = combined.slice(start, start + state.pickerPageSize);
@@ -937,7 +1226,7 @@ async function refreshPickerResults() {
 
   const tbody = $('pickerTableBody');
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><strong>Không tìm thấy sản phẩm nào</strong>${state.poolCount === 0 ? 'Bạn có thể nhập file Excel từ Seller Center Thuocsi ở mục “Nhập từ Thuocsi / Excel” để mở rộng kho tra cứu.' : 'Thử từ khóa khác hoặc đóng hộp thoại để tạo mới.'}</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><strong>Không tìm thấy sản phẩm nào</strong>${state.poolCount === 0 ? 'Bạn có thể tìm trong tab Kho MISA hoặc nhập file Excel từ Seller Center Thuocsi ở mục “Nhập từ Thuocsi / Excel”.' : 'Thử từ khóa khác hoặc đóng hộp thoại để tạo mới.'}</div></td></tr>`;
   } else {
     tbody.innerHTML = rows.map(item => {
       const onWeb = state.productMap.get(String(item.productId));
@@ -945,11 +1234,13 @@ async function refreshPickerResults() {
       const priceLabel = onWeb ? onWeb.resolvedPrice : (item.sellPrice || item.refPrice || 'Chưa có giá');
       const statusHtml = onWeb
         ? statusBadge(onWeb)
-        : '<span class="pill pill-blue">Kho Thuocsi</span>';
+        : item._pickSource === 'misa'
+          ? `<span class="pill pill-blue">Kho MISA · Tồn ${Number(item._misaStock || 0).toLocaleString('vi-VN')}</span>`
+          : '<span class="pill pill-blue">Kho Thuocsi</span>';
       return `<tr>
         <td>
           <div class="prod-cell">
-            <div class="prod-thumb">${imgUrl ? `<img src="${esc(imgUrl)}" alt="" loading="lazy">` : 'Ảnh'}</div>
+            <div class="prod-thumb">${imgUrl ? `<img src="${esc(imgUrl)}" alt="" loading="lazy">` : (item._pickSource === 'misa' ? 'MISA' : 'Ảnh')}</div>
             <div class="prod-info">
               <strong style="display:block;color:var(--text)">${esc(item.name)}</strong>
               <div class="prod-meta"><span class="id-chip">ID: ${esc(item.productId)}</span>${item.skuCode ? `<span>${esc(item.skuCode)}</span>` : ''}</div>
@@ -960,7 +1251,7 @@ async function refreshPickerResults() {
         <td><strong>${esc(priceLabel)}</strong></td>
         <td>${statusHtml}</td>
         <td class="text-right">
-          <button type="button" class="btn btn-primary btn-sm" data-pick-product="${esc(item.productId)}" data-pick-source="${item._fromPool ? 'pool' : 'catalog'}">CHỌN BÁN</button>
+          <button type="button" class="btn btn-primary btn-sm" data-pick-product="${esc(item.productId)}" data-pick-source="${item._pickSource}">CHỌN BÁN</button>
         </td>
       </tr>`;
     }).join('');
@@ -1326,7 +1617,31 @@ function bindEvents() {
     if (statusTab) {
       state.statusTab = statusTab.dataset.statusTab;
       state.page = 1;
+      if (state.statusTab === 'misa' && !state.misaLoaded && !state.misaLoading) {
+        void loadMisaInventory({refresh: false, silent: false});
+      }
       renderProductList();
+      return;
+    }
+
+    const misaFilterBtn = e.target.closest('[data-misa-filter]');
+    if (misaFilterBtn) {
+      state.misaFilter = misaFilterBtn.dataset.misaFilter;
+      state.page = 1;
+      renderProductList();
+      return;
+    }
+
+    const misaPublishBtn = e.target.closest('[data-misa-publish]');
+    if (misaPublishBtn) {
+      const item = state.misaMap.get(misaPublishBtn.dataset.misaPublish);
+      if (item) openProductEditor(misaItemToEditorProduct(item), {fromPool: true});
+      return;
+    }
+
+    const misaReopenBtn = e.target.closest('[data-misa-reopen]');
+    if (misaReopenBtn) {
+      await saveQuickStatus(misaReopenBtn.dataset.misaReopen, 'in_stock');
       return;
     }
 
@@ -1377,7 +1692,9 @@ function bindEvents() {
       const src = pickBtn.dataset.pickSource;
       const item = src === 'pool'
         ? state.pickerPoolItems.find(i => String(i.productId) === id)
-        : state.productMap.get(id);
+        : src === 'misa'
+          ? (state.misaMap.has(id) ? misaItemToEditorProduct(state.misaMap.get(id)) : null)
+          : state.productMap.get(id);
       $('catalogPickerDialog').close();
       if (item) openProductEditor(item, {fromPool: true});
       return;
@@ -1451,6 +1768,14 @@ function bindEvents() {
       updateBulkBar();
       return;
     }
+    const misaCheck = e.target.closest('[data-misa-check]');
+    if (misaCheck) {
+      const code = misaCheck.dataset.misaCheck;
+      if (misaCheck.checked) state.selectedMisaCodes.add(code);
+      else state.selectedMisaCodes.delete(code);
+      updateBulkBar();
+      return;
+    }
     const sel = e.target.closest('[data-quick-status]');
     if (sel) {
       await saveQuickStatus(sel.dataset.quickStatus, sel.value);
@@ -1469,14 +1794,85 @@ function bindEvents() {
     }
   });
 
-  $('selectAllRows').addEventListener('change', e => {
-    const checks = $('productTableBody').querySelectorAll('[data-row-check]');
-    checks.forEach(cb => {
-      cb.checked = e.target.checked;
-      if (e.target.checked) state.selectedIds.add(cb.dataset.rowCheck);
-      else state.selectedIds.delete(cb.dataset.rowCheck);
-    });
+  $('productTableHead').addEventListener('change', e => {
+    if (e.target.id !== 'selectAllRows') return;
+    if (state.statusTab === 'misa') {
+      const checks = $('productTableBody').querySelectorAll('[data-misa-check]');
+      checks.forEach(cb => {
+        cb.checked = e.target.checked;
+        if (e.target.checked) state.selectedMisaCodes.add(cb.dataset.misaCheck);
+        else state.selectedMisaCodes.delete(cb.dataset.misaCheck);
+      });
+    } else {
+      const checks = $('productTableBody').querySelectorAll('[data-row-check]');
+      checks.forEach(cb => {
+        cb.checked = e.target.checked;
+        if (e.target.checked) state.selectedIds.add(cb.dataset.rowCheck);
+        else state.selectedIds.delete(cb.dataset.rowCheck);
+      });
+    }
     updateBulkBar();
+  });
+
+  $('misaWarehouseFilter').addEventListener('change', e => {
+    state.misaWarehouse = e.target.value;
+    state.page = 1;
+    renderProductList();
+  });
+  $('refreshMisaBtn').addEventListener('click', () => void loadMisaInventory({refresh: true, silent: false}));
+  $('clearMisaSelectionBtn').addEventListener('click', () => {
+    state.selectedMisaCodes.clear();
+    renderProductList();
+  });
+  $('bulkMisaPublishBtn').addEventListener('click', async () => {
+    const codes = [...state.selectedMisaCodes];
+    if (!codes.length) return;
+    const ok = confirm(`Đăng bán / cập nhật ngay ${codes.length} sản phẩm MISA đã chọn lên website antinpharma.vn?`);
+    if (!ok) return;
+    const btn = $('bulkMisaPublishBtn');
+    btn.disabled = true;
+    try {
+      const batch = codes.map(code => {
+        const item = state.misaMap.get(code);
+        if (!item) return null;
+        const existing = state.productMap.get(code);
+        const mode = existing?.inSheet ? 'override' : 'custom';
+        const priceNum = item.lastSellPrice > 0 ? Math.max(100, Math.round(item.lastSellPrice / 100) * 100) : null;
+        const payload = {
+          productId: code,
+          mode,
+          visible: true,
+          stockMode: 'manual',
+          availability: item.stock > 0 ? 'in_stock' : 'out_of_stock',
+        };
+        if (mode === 'custom') {
+          payload.name = item.name;
+          payload.category = guessCategoryFromMisa(item);
+          payload.spec = item.unit || '';
+          payload.priceMode = 'manual';
+          payload.price = priceNum ? priceNum : 'Liên hệ';
+        } else if (!existing.resolvedPrice || existing.resolvedPrice === 'Liên hệ') {
+          if (priceNum) { payload.priceMode = 'manual'; payload.price = priceNum; }
+        }
+        return payload;
+      }).filter(Boolean);
+      let done = 0;
+      for (let i = 0; i < batch.length; i += 200) {
+        const res = await apiPost('/seller/product/bulk', {action: 'upsert_batch', items: batch.slice(i, i + 200)});
+        for (const saved of res.items || []) state.overrides[saved.productId] = saved;
+        state.overlayVersion = res.overlayVersion;
+        state.overlayUpdatedAt = res.overlayUpdatedAt;
+        done += res.count || 0;
+      }
+      state.selectedMisaCodes.clear();
+      rebuildProducts();
+      renderProductList();
+      toast(`Đã đăng bán / cập nhật ${done} sản phẩm kho MISA lên antinpharma.vn!`);
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // Search & filters
@@ -1496,9 +1892,12 @@ function bindEvents() {
   $('filterCategory').addEventListener('change', e => { state.category = e.target.value; state.page = 1; renderProductList(); });
   $('filterSource').addEventListener('change', e => { state.source = e.target.value; state.page = 1; renderProductList(); });
   $('resetProductFilters').addEventListener('click', () => {
-    state.search = ''; state.category = 'all'; state.source = 'all'; state.statusTab = 'all'; state.page = 1;
+    state.search = ''; state.category = 'all'; state.source = 'all'; state.page = 1;
+    state.misaFilter = 'all'; state.misaWarehouse = 'all';
+    if (state.statusTab !== 'misa') state.statusTab = 'all';
     $('productSearch').value = ''; $('clearProductSearch').hidden = true;
     $('filterCategory').value = 'all'; $('filterSource').value = 'all';
+    if ($('misaWarehouseFilter')) $('misaWarehouseFilter').value = 'all';
     renderProductList();
   });
   $('productPageSize').addEventListener('change', e => { state.pageSize = Number(e.target.value) || 25; state.page = 1; renderProductList(); });
@@ -1506,11 +1905,24 @@ function bindEvents() {
   $('nextProductPage').addEventListener('click', () => { state.page++; renderProductList(); });
 
   $('topbarRefresh').addEventListener('click', async () => {
-    await loadBootstrap();
-    toast('Đã làm mới dữ liệu mới nhất.');
+    await Promise.all([loadBootstrap(), loadMisaInventory({refresh: true, silent: true})]);
+    toast('Đã làm mới danh mục website và kho MISA.');
   });
 
   $('exportCsvBtn').addEventListener('click', () => {
+    if (state.statusTab === 'misa') {
+      const rows = getMisaSearchMatched().filter(item => matchesMisaSubFilter(item, state.misaFilter));
+      const csv = exportMisaToCsv(rows);
+      const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `antin-kho-misa-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Đã xuất ${rows.length} sản phẩm kho MISA ra file CSV.`);
+      return;
+    }
     const rows = state.products.filter(p => matchesBaseFilters(p) && matchesStatusTab(p, state.statusTab));
     const csv = exportProductsToCsv(rows);
     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});

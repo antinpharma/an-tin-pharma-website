@@ -7,7 +7,9 @@ const LOGIN_WINDOW = 15 * 60000;
 const MAX_LOGIN_ATTEMPTS = 8;
 const MAX_MEDIA_BYTES = 350 * 1024;
 const MAX_BULK_ITEMS = 500;
+const MISA_CACHE_TTL = 5 * 60000;
 const SCRYPT_OPTIONS = {N: 16384, r: 8, p: 5, dkLen: 32};
+const misaMemoryCache = new Map();
 
 const encoder = new TextEncoder();
 const hex = bytes => [...bytes].map(n => n.toString(16).padStart(2, '0')).join('');
@@ -843,5 +845,178 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     return json({ok: true, total: entries.length, orders});
   }
 
+  if (path === '/seller/misa') {
+    const sheetId = cleanLine(env.MISA_SHEET_ID || '', 80);
+    if (!/^[A-Za-z0-9_-]{20,80}$/.test(sheetId)) {
+      throw new SellerError('Chưa cấu hình bảng Google Sheet kho MISA (MISA_SHEET_ID).', 503);
+    }
+    const summaryGid = cleanLine(env.MISA_SUMMARY_GID || '1348180310', 20);
+    const detailGid = cleanLine(env.MISA_DETAIL_GID || '838681155', 20);
+    const forceRefresh = body?.refresh === true;
+    const cacheKey = `${sheetId}:${summaryGid}:${detailGid}`;
+    const cached = misaMemoryCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.ts < MISA_CACHE_TTL) {
+      return json({...cached.data, cached: true});
+    }
+    const fetchCsv = async gid => {
+      const url = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`;
+      const res = await fetch(url, {redirect: 'follow', signal: AbortSignal.timeout(15000)});
+      if (!res.ok) throw new SellerError(`Chưa tải được dữ liệu kho MISA từ Google Sheet (HTTP ${res.status}).`, 502);
+      const text = await res.text();
+      if (/^\s*<!doctype html/i.test(text) || /^\s*<html/i.test(text)) {
+        throw new SellerError('Bảng kho MISA chưa cấp quyền đọc CSV. Vui lòng kiểm tra quyền chia sẻ Google Sheet MISA.', 502);
+      }
+      return text;
+    };
+    const [summaryCsv, detailCsv] = await Promise.all([
+      fetchCsv(summaryGid),
+      fetchCsv(detailGid).catch(() => ''),
+    ]);
+    const parsed = parseMisaInventoryCsv(summaryCsv, detailCsv);
+    const payload = {ok: true, ...parsed, fetchedAt: new Date().toISOString()};
+    misaMemoryCache.set(cacheKey, {ts: Date.now(), data: payload});
+    return json({...payload, cached: false});
+  }
+
   throw new SellerError('Không tìm thấy chức năng Seller Center.', 404);
+}
+
+function parseSimpleCsvRows(text) {
+  const clean = String(text ?? '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else if (ch === '"' && !cell) {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      row.push(cell);
+      if (row.some(v => v.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell !== '' || row.length) {
+    row.push(cell);
+    if (row.some(v => v.trim() !== '')) rows.push(row);
+  }
+  return rows;
+}
+
+function parseViNumber(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return 0;
+  const cleaned = text.replace(/\s+/g, '');
+  if (/^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(cleaned)) {
+    return Number(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  }
+  if (/^-?\d+(?:,\d+)?$/.test(cleaned)) {
+    return Number(cleaned.replace(',', '.')) || 0;
+  }
+  return Number(cleaned.replace(/,/g, '')) || 0;
+}
+
+export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
+  const sumRows = parseSimpleCsvRows(summaryCsv);
+  if (sumRows.length < 2) {
+    throw new SellerError('Dữ liệu bảng TongHop_SKU kho MISA trống hoặc sai định dạng.', 502);
+  }
+  const sumHeaders = sumRows[0].map(h => stripAccents(h).replace(/[^a-z0-9]+/g, ' ').trim());
+  const col = patterns => {
+    for (const p of patterns) {
+      const idx = sumHeaders.findIndex(h => p.test(h));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+  const cCode = col([/^ma hang$/]);
+  const cName = col([/^ten hang$/]);
+  const cUnit = col([/^dvt$/]);
+  const cStock = col([/^sl ton/]);
+  const cStockVal = col([/^gia tri ton/]);
+  const cCost = col([/^don gia von ton/]);
+  const cBase = col([/^don gia goc/]);
+  const cImportPrice = col([/^don gia nhap thuc te/]);
+  const cImportDate = col([/^ngay nhap gan nhat/]);
+  const cInvoicePrice = col([/^don gia hoa don/]);
+  const cSellPrice = col([/^don gia ban gan nhat/]);
+  const cSellDate = col([/^ngay xuat gan nhat/]);
+  const cSold30 = col([/^sl xuat 30 ngay/]);
+  const cExpiry = col([/^han sd gan nhat/]);
+  if (cCode < 0 || cName < 0) {
+    throw new SellerError('Không tìm thấy cột Mã hàng / Tên hàng trong bảng kho MISA.', 502);
+  }
+
+  // Optional detail tab (GiaTon_API) enriches warehouse names and last MISA sync timestamp.
+  const whByCode = new Map();
+  const allWarehouses = new Set();
+  let updatedAt = '';
+  if (detailCsv) {
+    const detRows = parseSimpleCsvRows(detailCsv);
+    if (detRows.length >= 2) {
+      const detHeaders = detRows[0].map(h => stripAccents(h).replace(/[^a-z0-9]+/g, ' ').trim());
+      const dCode = detHeaders.findIndex(h => /^ma hang$/.test(h));
+      const dWh = detHeaders.findIndex(h => /^kho$/.test(h));
+      const dStock = detHeaders.findIndex(h => /^sl ton/.test(h));
+      const dUpdated = detHeaders.findIndex(h => /^cap nhat luc/.test(h));
+      for (const r of detRows.slice(1)) {
+        const code = dCode >= 0 ? cleanLine(r[dCode], 40) : '';
+        const wh = dWh >= 0 ? cleanLine(r[dWh], 120) : '';
+        if (!updatedAt && dUpdated >= 0 && r[dUpdated]) updatedAt = cleanLine(r[dUpdated], 40);
+        if (code && wh) {
+          allWarehouses.add(wh);
+          const qty = dStock >= 0 ? parseViNumber(r[dStock]) : 0;
+          if (!whByCode.has(code)) whByCode.set(code, new Set());
+          if (qty > 0 || !whByCode.get(code).size) whByCode.get(code).add(wh);
+        }
+      }
+    }
+  }
+
+  const items = [];
+  let inStockCount = 0;
+  for (const r of sumRows.slice(1)) {
+    const code = cleanLine(r[cCode], 40);
+    const name = cleanLine(r[cName], 220);
+    if (!code || !name) continue;
+    const stock = cStock >= 0 ? parseViNumber(r[cStock]) : 0;
+    if (stock > 0) inStockCount++;
+    items.push({
+      code,
+      name,
+      unit: cUnit >= 0 ? cleanLine(r[cUnit], 40) : '',
+      stock,
+      stockValue: cStockVal >= 0 ? Math.round(parseViNumber(r[cStockVal])) : 0,
+      costPrice: cCost >= 0 ? Math.round(parseViNumber(r[cCost])) : 0,
+      basePrice: cBase >= 0 ? Math.round(parseViNumber(r[cBase])) : 0,
+      lastImportPrice: cImportPrice >= 0 ? Math.round(parseViNumber(r[cImportPrice])) : 0,
+      lastImportDate: cImportDate >= 0 ? cleanLine(r[cImportDate], 30) : '',
+      invoicePrice: cInvoicePrice >= 0 ? Math.round(parseViNumber(r[cInvoicePrice])) : 0,
+      lastSellPrice: cSellPrice >= 0 ? Math.round(parseViNumber(r[cSellPrice])) : 0,
+      lastSellDate: cSellDate >= 0 ? cleanLine(r[cSellDate], 30) : '',
+      sold30d: cSold30 >= 0 ? parseViNumber(r[cSold30]) : 0,
+      nearestExpiry: cExpiry >= 0 ? cleanLine(r[cExpiry], 30) : '',
+      warehouses: [...(whByCode.get(code) || [])],
+    });
+  }
+
+  return {
+    updatedAt,
+    warehouses: [...allWarehouses].sort((a, b) => a.localeCompare(b, 'vi')),
+    total: items.length,
+    inStockCount,
+    items,
+  };
 }
