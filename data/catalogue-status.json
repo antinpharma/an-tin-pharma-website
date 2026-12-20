@@ -1,7 +1,7 @@
 {
   "version": 1,
   "status": "checked",
-  "checkedAt": "2026-12-20T03:16:30.461Z",
+  "checkedAt": "2026-12-20T03:41:52.270Z",
   "sourceUpdatedAt": "2026-12-18T04:00:00.000Z",
   "sourceLabel": "Update: 11h 18/12",
   "freshness": "stale",
@@ -14,5 +14,5 @@
   "priceChanged": 0,
   "stockStatusChanged": 0,
   "contactPrices": 204,
-  "imageFailures": 5
+  "imageFailures": 6
 }
