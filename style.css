@@ -2077,6 +2077,11 @@ body.has-cart .floating-zalo{bottom:96px}
 /* ==========================================================================
    Responsive Breakpoints (Tablet & Mobile BanThuocSi Adaptation)
    ========================================================================== */
+@media(max-width:1080px){
+  .top-bar-left .top-bar-item:not(.top-bar-accent),
+  .top-bar-left .top-bar-sep{display:none}
+}
+
 @media(max-width:1023px){
   .catalogue-layout{grid-template-columns:1fr}
   .toolbar-filter-btn{display:inline-flex}

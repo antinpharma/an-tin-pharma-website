@@ -6,7 +6,10 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
-  "observability": { "enabled": false },
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
   "vars": {
     "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io,https://sellercenter.antinpharma.vn,https://sellercenter-antin.pages.dev",
     "CATALOGUE_URL": "https://antinpharma.vn/catalogue.js",

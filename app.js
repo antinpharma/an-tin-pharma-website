@@ -5,6 +5,11 @@ const FALLBACK_PRODUCTS = (Array.isArray(window.ANTIN_PRODUCTS) && window.ANTIN_
   : [];
 
 let products = [...FALLBACK_PRODUCTS];
+let visibleProductsCache = [];
+let productByKey = new Map();
+let lastOverlayBannersKey = '';
+let lastOverlayItemsKey = '';
+let searchDebounceTimer = null;
 let categories = ['Tất cả'];
 let activeCategory = 'Tất cả';
 let activeGroup = 'all';
@@ -73,8 +78,19 @@ function categoryIconSvg(category=''){
 function productKey(p){
   return p.productId ? `id:${p.productId}` : `item:${JSON.stringify([p.name,p.spec,p.brand])}`;
 }
+function setProducts(nextList){
+  products = Array.isArray(nextList) ? nextList : [];
+  visibleProductsCache = [];
+  productByKey = new Map();
+  for(const p of products){
+    if(p && p.visible){
+      visibleProductsCache.push(p);
+      productByKey.set(productKey(p), p);
+    }
+  }
+}
 function findProduct(key){
-  return products.find(p=>p.visible && productKey(p)===key);
+  return productByKey.get(key);
 }
 function money(value){
   return value.toLocaleString('vi-VN')+'đ';
@@ -115,24 +131,30 @@ async function loadPrivatePrices(){
     privatePrices=null; priceState='locked'; syncPriceSlots(); return;
   }
   priceState='loading'; syncPriceSlots();
-  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
-  try{
-    const url=new URL('/prices',CONFIG.ORDER_API_URL).href;
-    const response=await fetch(url,{
-      method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},
-      body:'{}',credentials:'omit',redirect:'error',signal:controller.signal
-    });
-    const data=await response.json().catch(()=>null);
-    if(seq!==priceRequestSeq) return;
-    if(response.status===401){
-      privatePrices=null; priceState='locked'; window.AntinAccount?.expire(); syncPriceSlots(); return;
-    }
-    if(!response.ok || data?.ok!==true || !data.prices || typeof data.prices!=='object') throw new Error();
-    privatePrices=data.prices; priceState='ready'; syncPriceSlots();
-  }catch{
-    if(seq!==priceRequestSeq) return;
-    privatePrices=null; priceState='error'; syncPriceSlots();
-  }finally{clearTimeout(timeout);}
+  const url=new URL('/prices',CONFIG.ORDER_API_URL).href;
+  for(let attempt=0;attempt<2;attempt++){
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+    try{
+      const response=await fetch(url,{
+        method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},
+        body:'{}',credentials:'omit',redirect:'error',signal:controller.signal
+      });
+      const data=await response.json().catch(()=>null);
+      if(seq!==priceRequestSeq) return;
+      if(response.status===401){
+        privatePrices=null; priceState='locked'; window.AntinAccount?.expire(); syncPriceSlots(); return;
+      }
+      if(!response.ok || data?.ok!==true || !data.prices || typeof data.prices!=='object'){
+        if(attempt===0 && response.status>=500) { await new Promise(r=>setTimeout(r,700)); continue; }
+        throw new Error();
+      }
+      privatePrices=data.prices; priceState='ready'; syncPriceSlots(); return;
+    }catch{
+      if(seq!==priceRequestSeq) return;
+      if(attempt===0){ await new Promise(r=>setTimeout(r,700)); continue; }
+      privatePrices=null; priceState='error'; syncPriceSlots();
+    }finally{clearTimeout(timeout);}
+  }
 }
 function unitPrice(p){
   const value=resolvedPriceText(p);
@@ -360,7 +382,7 @@ function renderCart(refreshItems=true){
 
 /* Categories, Mega Menu, Sidebar Brands, Groups & Departments */
 function visibleProducts(){
-  return products.filter(p=>p.visible);
+  return visibleProductsCache;
 }
 function categoryCounts(){
   const counts=new Map();
@@ -405,7 +427,7 @@ function renderCategories(){
       <span>${esc(c)}</span>
       <span class="mega-cat-count">${counts.get(c)||0}</span>
     </button>`).join('');
-  renderMegaMenu();
+  if(openFilterToggle?.id==='categoryMegaToggle') renderMegaMenu();
 }
 function renderMegaMenu(){
   const counts=categoryCounts();
@@ -479,9 +501,14 @@ function renderSidebarBrands(){
 }
 
 function renderGroups(){
+  const activeGroupIds=new Set();
+  for(const p of visibleProducts()){
+    const g=GROUPS.groupFor(p);
+    if(g?.id) activeGroupIds.add(g.id);
+  }
   const button=(id,label)=>`<button type="button" class="group-button" data-group="${esc(id)}" aria-pressed="false"><span>${esc(label)}</span><span class="group-count" data-group-count="${esc(id)}">0</span></button>`;
   const markup=button('all','Tất cả sản phẩm')+GROUPS.sections.map(section=>{
-    const children=section.children.filter(group=>products.some(p=>p.visible&&GROUPS.matches(p,group.id)));
+    const children=section.children.filter(group=>activeGroupIds.has(group.id));
     if(!children.length)return '';
     return `<details class="group-section" data-section="${section.id}" ${section.id==='medicines'?'open':''}><summary><span>${esc(section.label)}</span><span class="group-count" data-group-count="${section.id}"></span></summary><div>${button(section.id,'Tất cả '+section.label.toLocaleLowerCase('vi'))}${children.map(group=>button(group.id,group.label)).join('')}</div></details>`;
   }).join('')+button('unassigned','Chưa phân nhóm');
@@ -538,12 +565,21 @@ function warehouseStatusMarkup(p,detailed=false){
 function renderSidebarWarehouses(){
   const container=document.getElementById('sidebarWarehouses');
   if(!container) return;
-  const base=visibleProducts().filter(p=>activeCategory==='Tất cả'||p.category===activeCategory);
+  let total=0,dn=0,bd=0,both=0;
+  for(const p of visibleProducts()){
+    if(activeCategory!=='Tất cả' && p.category!==activeCategory) continue;
+    total++;
+    const hasDn=warehouseMatches(p,'dn');
+    const hasBd=warehouseMatches(p,'bd');
+    if(hasDn) dn++;
+    if(hasBd) bd++;
+    if(hasDn && hasBd) both++;
+  }
   const options=[
-    ['all','Tất cả kho',base.length],
-    ['dn','Kho Đà Nẵng (Còn hàng)',base.filter(p=>warehouseMatches(p,'dn')).length],
-    ['bd','Kho BD — Miền Nam',base.filter(p=>warehouseMatches(p,'bd')).length],
-    ['both','Sẵn hàng cả 2 kho',base.filter(p=>warehouseMatches(p,'both')).length],
+    ['all','Tất cả kho',total],
+    ['dn','Kho Đà Nẵng (Còn hàng)',dn],
+    ['bd','Kho BD — Miền Nam',bd],
+    ['both','Sẵn hàng cả 2 kho',both],
   ];
   container.innerHTML=options.map(([id,label,count])=>`
     <button type="button" class="sidebar-radio-btn ${activeWarehouse===id?'active':''}" role="radio" aria-checked="${activeWarehouse===id}" data-warehouse="${id}">
@@ -986,7 +1022,7 @@ function renderProducts(){
 function appendProducts(){
   const batch=matchingProducts.slice(renderedProductCount,renderedProductCount+PRODUCT_BATCH_SIZE);
   if(!batch.length)return;
-  const eagerCount=window.matchMedia('(max-width:640px)').matches?4:10;
+  const eagerCount=window.matchMedia('(max-width:640px)').matches?4:6;
   document.getElementById('productGrid').insertAdjacentHTML('beforeend',batch.map((p,index)=>{
     const key=productKey(p);
     const out=p.availability==='out_of_stock';
@@ -1198,28 +1234,47 @@ function applyCatalogOverlay(baseList,overlayItems){
 }
 async function loadCatalogOverlay(){
   if(!CONFIG.ORDER_API_URL) return;
-  try{
-    const url=new URL('/catalog/overlay',CONFIG.ORDER_API_URL).href;
-    const res=await fetch(url,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
-    if(!res.ok) return;
-    const data=await res.json();
-    if(data?.ok!==true) return;
-    if(Array.isArray(data.banners)){
-      customBanners=data.banners;
-      renderBrandAds();
+  const url=new URL('/catalog/overlay',CONFIG.ORDER_API_URL).href;
+  for(let attempt=0;attempt<2;attempt++){
+    try{
+      const res=await fetch(url,{credentials:'omit',signal:AbortSignal.timeout(8000)});
+      if(!res.ok){
+        if(attempt===0 && res.status>=500){ await new Promise(r=>setTimeout(r,800)); continue; }
+        return;
+      }
+      const data=await res.json();
+      if(data?.ok!==true) return;
+      let bannersChanged=false;
+      if(Array.isArray(data.banners)){
+        const nextBannersKey=JSON.stringify(data.banners);
+        if(nextBannersKey!==lastOverlayBannersKey && (data.banners.length || customBanners.length)){
+          lastOverlayBannersKey=nextBannersKey;
+          customBanners=data.banners;
+          bannersChanged=true;
+        }
+      }
+      const hasItems=data.items && typeof data.items==='object' && Object.keys(data.items).length>0;
+      const nextItemsKey=hasItems?JSON.stringify(data.items):'';
+      if(hasItems && nextItemsKey!==lastOverlayItemsKey){
+        lastOverlayItemsKey=nextItemsKey;
+        const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
+        setProducts(applyCatalogOverlay(base,data.items));
+        if(!cartTouched) cart=restoreCart();
+        savedKeys=restoreSaved();
+        rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
+        renderBrandAds();
+        renderProducts(); renderCart();
+      }else if(bannersChanged){
+        renderBrandAds();
+      }
+      return;
+    }catch{
+      if(attempt===0){ await new Promise(r=>setTimeout(r,800)); continue; }
     }
-    if(!data.items || typeof data.items!=='object' || !Object.keys(data.items).length) return;
-    const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
-    products=applyCatalogOverlay(base,data.items);
-    if(!cartTouched) cart=restoreCart();
-    savedKeys=restoreSaved();
-    rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
-    renderBrandAds();
-    renderProducts(); renderCart();
-  }catch{}
+  }
 }
 async function loadProducts(){
-  products=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
+  setProducts(Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[]);
   savedKeys=restoreSaved();
   rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
   renderBrandAds();
@@ -1431,16 +1486,19 @@ function revealSearchResults(){
 document.getElementById('searchInput').addEventListener('input',event=>{
   if(event.isComposing)return;
   renderSearchSuggest();
-  renderProducts();
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer=setTimeout(renderProducts,120);
 });
 document.getElementById('searchInput').addEventListener('focus',()=>{
   if(document.getElementById('searchInput').value.trim().length>=2) renderSearchSuggest();
 });
 document.getElementById('searchInput').addEventListener('compositionend',()=>{
+  clearTimeout(searchDebounceTimer);
   renderSearchSuggest();
   renderProducts();
 });
 document.getElementById('searchClear').addEventListener('click',()=>{
+  clearTimeout(searchDebounceTimer);
   document.getElementById('searchInput').value='';
   document.getElementById('searchClear').hidden=true;
   hideSearchSuggest();
@@ -1449,6 +1507,7 @@ document.getElementById('searchClear').addEventListener('click',()=>{
 });
 document.getElementById('searchForm').addEventListener('submit',event=>{
   event.preventDefault();
+  clearTimeout(searchDebounceTimer);
   hideSearchSuggest();
   renderProducts();
   document.getElementById('searchInput').blur();

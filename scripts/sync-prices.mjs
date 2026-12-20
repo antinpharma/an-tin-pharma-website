@@ -399,9 +399,13 @@ export function renderUpdate(source, html, result) {
   const catalogue = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(result.products) + ';\n';
   new Script(catalogue);
   const version = createHash('sha256').update(catalogue).digest('hex').slice(0, 12);
-  const pattern = /(<script\s+src=")catalogue\.js(?:\?[^"\s]*)?("\s*>)/g;
+  const pattern = /(<script\s+src=")catalogue\.js(?:\?[^"\s]*)?("(?:\s+defer)?\s*>)/g;
   if ([...html.matchAll(pattern)].length !== 1) throw new Error('Expected one catalogue script in index.html.');
-  return { catalogue, html: html.replace(pattern, `$1catalogue.js?v=${version}$2`) };
+  const preloadPattern = /(<link\s+rel="preload"\s+href=")catalogue\.js(?:\?[^"\s]*)?("[^>]*>)/g;
+  const updatedHtml = html
+    .replace(pattern, `$1catalogue.js?v=${version}$2`)
+    .replace(preloadPattern, `$1catalogue.js?v=${version}$2`);
+  return { catalogue, html: updatedHtml };
 }
 
 export async function validateAssets(root, html, products) {

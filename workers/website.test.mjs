@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from './website.mjs';
 import {buildSite} from '../scripts/build-site.mjs';
+import {renderUpdate} from '../scripts/sync-prices.mjs';
 
 test('serves /index.html directly with 200 OK and preserves query string', async () => {
   let seenUrl = null;
@@ -81,6 +82,10 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
     const headersText = await readFile(join(cfOut, '_headers'), 'utf8');
     assert.match(headersText, /X-Content-Type-Options: nosniff/);
     assert.match(headersText, /X-Robots-Tag: noindex/);
+    assert.ok(
+      headersText.indexOf('/images/sheet/*') > headersText.indexOf('/images/*'),
+      '/images/sheet/* must come after /images/* so immutable cache overrides general image rule'
+    );
 
     const builtCatalogue = await readFile(join(cfOut, 'catalogue.js'), 'utf8');
     const builtIndex = await readFile(join(cfOut, 'index.html'), 'utf8');
@@ -91,4 +96,46 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
   } finally {
     await rm(tempRoot, {recursive: true, force: true});
   }
+});
+
+test('handles HEAD /index.html and returns clean 503 when ASSETS binding throws', async () => {
+  const okEnv = {
+    ASSETS: {
+      async fetch() {
+        return new Response('<!doctype html>', {
+          status: 200,
+          headers: {'Content-Type': 'text/html; charset=utf-8'},
+        });
+      },
+    },
+  };
+  const headRes = await worker.fetch(new Request('https://antinpharma.vn/index.html', {method: 'HEAD'}), okEnv);
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+  assert.equal(headRes.headers.get('Cache-Control'), 'public, max-age=0, must-revalidate');
+
+  const failingEnv = {
+    ASSETS: {
+      async fetch() {
+        throw new Error('simulated asset timeout');
+      },
+    },
+  };
+  const errRes = await worker.fetch(new Request('https://antinpharma.vn/index.html'), failingEnv);
+  assert.equal(errRes.status, 503);
+  assert.equal(errRes.headers.get('Cache-Control'), 'no-store');
+});
+
+test('renderUpdate updates both preload link and deferred catalogue script in index.html', () => {
+  const html = [
+    '<link rel="preload" href="catalogue.js?v=oldhash12345" as="script">',
+    '<script src="catalogue.js?v=oldhash12345" defer></script>',
+  ].join('\n');
+  const out = renderUpdate('old', html, {
+    changes: [{id: '1'}],
+    products: [{productId: '1', name: 'Test', visible: true}],
+  });
+  const expectedVersion = createHash('sha256').update(out.catalogue).digest('hex').slice(0, 12);
+  assert.ok(out.html.includes(`<link rel="preload" href="catalogue.js?v=${expectedVersion}" as="script">`));
+  assert.ok(out.html.includes(`<script src="catalogue.js?v=${expectedVersion}" defer></script>`));
 });

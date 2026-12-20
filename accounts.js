@@ -179,6 +179,22 @@
     }
   });
   const initialToken=token;
-  const ready=token?request('me').then(data=>{if(token===initialToken)accept(data);}).catch(()=>{ /* Invalid sessions are cleared; a failed connection must not clear a newer login. */ }):Promise.resolve();
+  async function restoreSession(){
+    if(!initialToken) return;
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        const data=await request('me');
+        if(token===initialToken) accept(data);
+        return;
+      }catch(error){
+        if(attempt===0 && token===initialToken && (!error?.status || error.status>=500)){
+          await new Promise(r=>setTimeout(r,700));
+          continue;
+        }
+        return;
+      }
+    }
+  }
+  const ready=restoreSession();
   window.AntinAccount={open,ready,get profile(){return profile;},headers:()=>token?{Authorization:'Bearer '+token}:{},expire:clear};
 })();
