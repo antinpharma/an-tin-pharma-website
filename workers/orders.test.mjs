@@ -163,8 +163,8 @@ test('a 50-product order sends every part outside the short lock, even with over
   const block=storage.blockConcurrencyWhile;
   storage.blockConcurrencyWhile=callback=>block(async()=>{locked=true;try{return await callback();}finally{locked=false;}});
   t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(locked,false,'External catalogue and Zalo network calls must not hold the 30-second lock');
     if(url===env.CATALOGUE_URL) return new Response('window.ANTIN_PRODUCTS = '+JSON.stringify(many)+';');
-    assert.equal(locked,false,'Zalo network calls must not hold the 30-second lock');
     assert.equal(JSON.parse(options.body).text,expected[calls++]);
     if(calls===1){started();await hold;}
     return Response.json({ok:true,result:{message_id:'part-'+calls}});
@@ -323,4 +323,16 @@ test('private price store validates auth, format, 1000x guard, and serves prices
   const seededOrder=await receiver.fetch(request());
   assert.equal(seededOrder.status,200);
   assert.match(sentText,/230\.000đ/);
+
+  // Repeated /prices calls hit OrderReceiver in-memory cache (0 storage reads) and invalidate on /admin/prices.
+  let storageGets=0;
+  const origGet=storage.storage.get;
+  storage.storage.get=async k=>{storageGets++;return origGet(k);};
+  const cachedPrices=await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+'a'.repeat(64)},body:'{}'}),fullEnv);
+  assert.equal(cachedPrices.status,200);
+  assert.equal(storageGets,0,'warm /prices cache should avoid DO storage reads');
+  const bumpedPrices={...updatedPrices,'1146':'120.000đ'};
+  assert.equal((await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify({prices:bumpedPrices})}),fullEnv)).status,200);
+  const refreshed=await (await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+'a'.repeat(64)},body:'{}'}),fullEnv)).json();
+  assert.equal(refreshed.prices['1146'],'120.000đ');
 });

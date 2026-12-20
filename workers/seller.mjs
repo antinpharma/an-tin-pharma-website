@@ -570,6 +570,37 @@ export async function listPrefix(storage, prefix) {
   return result;
 }
 
+async function batchGet(storage, keys) {
+  const result = new Map();
+  for (let i = 0; i < keys.length; i += 128) {
+    const chunk = keys.slice(i, i + 128);
+    if (!chunk.length) continue;
+    const res = await storage.get(chunk);
+    if (res instanceof Map) {
+      for (const [k, v] of res) result.set(k, v);
+    } else {
+      const values = await Promise.all(chunk.map(k => storage.get(k)));
+      for (let j = 0; j < chunk.length; j++) {
+        if (values[j] !== undefined) result.set(chunk[j], values[j]);
+      }
+    }
+  }
+  return result;
+}
+
+async function batchPut(storage, entries) {
+  const useObjectBatch = typeof storage.transaction === 'function';
+  for (let i = 0; i < entries.length; i += 128) {
+    const chunk = entries.slice(i, i + 128);
+    if (!chunk.length) continue;
+    if (useObjectBatch) {
+      await storage.put(Object.fromEntries(chunk));
+    } else {
+      await Promise.all(chunk.map(([k, v]) => storage.put(k, v)));
+    }
+  }
+}
+
 export async function getAllSellerItems(storage) {
   const entries = await listPrefix(storage, 'seller:item:');
   const map = {};
@@ -687,8 +718,10 @@ async function syncProductsToDriveSheet({
   if (!cfg.webhookUrl || !cfg.webhookSecret) {
     const pendingItems = [];
     await state.blockConcurrencyWhile(async () => {
+      const existingMap = await batchGet(storage, ids.map(id => 'seller:item:' + id));
+      const puts = [];
       for (const id of ids) {
-        const existing = await storage.get('seller:item:' + id);
+        const existing = existingMap.get('seller:item:' + id);
         if (!existing) continue;
         const updated = {
           ...existing,
@@ -699,9 +732,10 @@ async function syncProductsToDriveSheet({
             error: 'Chưa kết nối Apps Script ghi Data sàn trong Cài đặt & Đồng bộ.',
           },
         };
-        await storage.put('seller:item:' + id, updated);
+        puts.push(['seller:item:' + id, updated]);
         pendingItems.push(updated);
       }
+      if (puts.length) await batchPut(storage, puts);
     });
     if (throwIfUnconfigured) {
       throw new SellerError('Chưa kết nối Google Apps Script để ghi thẳng vào Data sàn. Vào mục "Cài đặt & Đồng bộ" để dán URL Web App (1 phút).', 503);
@@ -765,8 +799,10 @@ async function syncProductsToDriveSheet({
     const errMsg = err?.message || 'Lỗi đồng bộ Google Drive Data sàn.';
     const failedItems = [];
     await state.blockConcurrencyWhile(async () => {
+      const existingMap = await batchGet(storage, payloadItems.map(r => 'seller:item:' + r.productId));
+      const puts = [];
       for (const row of payloadItems) {
-        const existing = await storage.get('seller:item:' + row.productId);
+        const existing = existingMap.get('seller:item:' + row.productId);
         if (!existing) continue;
         const updated = {
           ...existing,
@@ -777,9 +813,10 @@ async function syncProductsToDriveSheet({
             error: cleanLine(errMsg, 260),
           },
         };
-        await storage.put('seller:item:' + row.productId, updated);
+        puts.push(['seller:item:' + row.productId, updated]);
         failedItems.push(updated);
       }
+      if (puts.length) await batchPut(storage, puts);
     });
     if (throwIfUnconfigured) throw err;
     return {
@@ -796,9 +833,11 @@ async function syncProductsToDriveSheet({
   const resById = new Map((Array.isArray(responseData.results) ? responseData.results : []).map(r => [String(r.productId), r]));
   const updatedItems = [];
   await state.blockConcurrencyWhile(async () => {
+    const existingMap = await batchGet(storage, payloadItems.map(r => 'seller:item:' + r.productId));
+    const puts = [];
     for (const row of payloadItems) {
       const receipt = resById.get(row.productId) || {};
-      const existing = await storage.get('seller:item:' + row.productId);
+      const existing = existingMap.get('seller:item:' + row.productId);
       if (existing) {
         const updated = {
           ...existing,
@@ -815,10 +854,11 @@ async function syncProductsToDriveSheet({
             error: '',
           },
         };
-        await storage.put('seller:item:' + row.productId, updated);
+        puts.push(['seller:item:' + row.productId, updated]);
         updatedItems.push(updated);
       }
     }
+    if (puts.length) await batchPut(storage, puts);
   });
 
   return {
@@ -885,16 +925,19 @@ export async function handlePublicOverlay(storage, workerOrigin = '') {
   const banners = Array.isArray(bannerRecord?.banners)
     ? bannerRecord.banners.filter(b => b && b.active !== false).map(b => toPublicBanner(b, workerOrigin))
     : [];
+  const version = meta?.version || 0;
+  const bannersUpdatedAt = bannerRecord?.updatedAt || null;
+  const etag = `"ov-${version}-${bannersUpdatedAt || '0'}"`;
   return Response.json(
     {
       ok: true,
-      version: meta?.version || 0,
+      version,
       updatedAt: meta?.updatedAt || null,
       items,
       banners,
-      bannersUpdatedAt: bannerRecord?.updatedAt || null,
+      bannersUpdatedAt,
     },
-    {status: 200, headers: {'Cache-Control': 'public, max-age=5, stale-while-revalidate=30'}}
+    {status: 200, headers: {'Cache-Control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=300', ETag: etag}}
   );
 }
 
@@ -943,7 +986,7 @@ async function verifyAdminCredentials(storage, env, usernameInput, passwordInput
   return sameSecret(env.SELLER_ADMIN_PASSWORD, String(passwordInput || ''));
 }
 
-export async function handleSellerAction({path, body, authHeader, clientKey, storage, state, env, fetchCatalogue, workerOrigin = ''}) {
+export async function handleSellerAction({path, body, authHeader, clientKey, storage, state, env, fetchCatalogue, getCatalogueEtag, workerOrigin = ''}) {
   if (path === '/seller/login') {
     const rateKey = 'seller-rate:login:' + (clientKey || 'unknown');
     const now = Date.now();
@@ -1001,18 +1044,23 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
 
   if (path === '/seller/bootstrap') {
     const misaCfg = getMisaConfig(env);
-    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord, sheetCfg, misaStockRecord, sheetSyncStatus] = await Promise.all([
+    const [priceRecord, stockRecord, itemsMap, draftEntries, storedPoolCount, meta, bannerRecord, sheetCfg, misaStockRecord, sheetSyncStatus] = await Promise.all([
       storage.get('prices:current'),
       storage.get('stocks:current'),
       getAllSellerItems(storage),
       listPrefix(storage, 'seller:draft:'),
-      listPrefix(storage, 'seller:pool:'),
+      storage.get('seller:pool:count'),
       storage.get('seller:meta'),
       storage.get('seller:banners'),
       getSheetSyncConfig(storage, env),
       storage.get('seller:misa:stocks'),
       body?.includeStatus === true ? fetchSheetSyncStatus(env.CATALOGUE_URL) : null,
     ]);
+    let poolCount = Number.isInteger(storedPoolCount) && storedPoolCount >= 0 ? storedPoolCount : null;
+    if (poolCount === null) {
+      poolCount = (await listPrefix(storage, 'seller:pool:')).length;
+      await storage.put('seller:pool:count', poolCount).catch(() => {});
+    }
     // Keep persistent MISA cache warm in the background without blocking /seller/bootstrap.
     if (misaCfg && typeof state?.waitUntil === 'function') {
       const stockTs = misaStockRecord?.cacheKey === misaCfg.cacheKey ? Date.parse(misaStockRecord.fetchedAt || '') : 0;
@@ -1031,7 +1079,9 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
           forceRefresh: body?.refreshCatalogue === true,
         });
         if (Array.isArray(fetched)) {
-          catalogueEtag = (await sha256(JSON.stringify(fetched))).slice(0, 24);
+          catalogueEtag = typeof getCatalogueEtag === 'function'
+            ? await getCatalogueEtag(fetched)
+            : (await sha256(JSON.stringify(fetched))).slice(0, 24);
           const clientEtag = cleanLine(body?.catalogueEtag, 64);
           if (clientEtag && clientEtag === catalogueEtag && body?.refreshCatalogue !== true) {
             baseProductsUnchanged = true;
@@ -1068,7 +1118,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       sheetSync: publicSheetSyncStatus(sheetCfg),
       overrides: itemsMap,
       drafts,
-      poolCount: poolEntries.length,
+      poolCount,
       banners: Array.isArray(bannerRecord?.banners) ? bannerRecord.banners : [],
       bannersUpdatedAt: bannerRecord?.updatedAt || null,
       baseProducts,
@@ -1266,16 +1316,25 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         throw new SellerError(`Mỗi lượt cập nhật hàng loạt cần từ 1 đến ${MAX_BULK_ITEMS} sản phẩm.`);
       }
       const result = await state.blockConcurrencyWhile(async () => {
-        const priceRecord = await storage.get('prices:current');
+        const idsInBatch = rawItems.map(raw => validateProductId(raw?.productId));
+        const [priceRecord, existingMap] = await Promise.all([
+          storage.get('prices:current'),
+          batchGet(storage, [...new Set(idsInBatch)].map(id => 'seller:item:' + id)),
+        ]);
         const sheetPrices = priceRecord?.prices || {};
         const saved = [];
-        for (const raw of rawItems) {
-          const id = validateProductId(raw?.productId);
-          const existing = await storage.get('seller:item:' + id);
+        const puts = [];
+        for (let i = 0; i < rawItems.length; i++) {
+          const raw = rawItems[i];
+          const id = idsInBatch[i];
+          const key = 'seller:item:' + id;
+          const existing = existingMap.get(key) || null;
           const item = validateSellerItem(raw, existing, {sheetPrice: sheetPrices[id] || ''});
-          await storage.put('seller:item:' + item.productId, item);
+          existingMap.set(key, item);
+          puts.push([key, item]);
           saved.push(item);
         }
+        await batchPut(storage, puts);
         const meta = await bumpOverlayMeta(storage);
         return {saved, meta};
       });
@@ -1328,14 +1387,18 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
 
     if (action === 'use_drive_price') {
       const result = await state.blockConcurrencyWhile(async () => {
+        const existingMap = await batchGet(storage, ids.map(id => 'seller:item:' + id));
         const saved = [];
+        const puts = [];
         for (const id of ids) {
-          const existing = await storage.get('seller:item:' + id);
+          const key = 'seller:item:' + id;
+          const existing = existingMap.get(key);
           if (!existing || existing.mode === 'custom') continue;
           const item = validateSellerItem({productId: id, mode: 'override', priceMode: 'auto', price: ''}, existing);
-          await storage.put('seller:item:' + id, item);
+          puts.push([key, item]);
           saved.push(item);
         }
+        if (puts.length) await batchPut(storage, puts);
         const meta = saved.length ? await bumpOverlayMeta(storage) : ((await storage.get('seller:meta')) || {version: 0, updatedAt: null});
         return {saved, meta};
       });
@@ -1348,14 +1411,18 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         throw new SellerError('Tồn kho luôn được tính tự động theo Kho Bình Dương và Kho Đà Nẵng; chỉ hỗ trợ bật hoặc ẩn hiển thị sản phẩm.');
       }
       const result = await state.blockConcurrencyWhile(async () => {
+        const existingMap = await batchGet(storage, ids.map(id => 'seller:item:' + id));
         const saved = [];
+        const puts = [];
         for (const id of ids) {
-          const existing = await storage.get('seller:item:' + id);
+          const key = 'seller:item:' + id;
+          const existing = existingMap.get(key) || null;
           const patch = {productId: id, mode: existing?.mode || 'override', visible: status !== 'hidden'};
           const item = validateSellerItem(patch, existing);
-          await storage.put('seller:item:' + id, item);
+          puts.push([key, item]);
           saved.push(item);
         }
+        if (puts.length) await batchPut(storage, puts);
         const meta = await bumpOverlayMeta(storage);
         return {saved, meta};
       });
@@ -1365,19 +1432,25 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     if (action === 'set_price') {
       const formatted = formatPriceVnd(body?.price, false);
       const result = await state.blockConcurrencyWhile(async () => {
-        const priceRecord = await storage.get('prices:current');
+        const [priceRecord, existingMap] = await Promise.all([
+          storage.get('prices:current'),
+          batchGet(storage, ids.map(id => 'seller:item:' + id)),
+        ]);
         const sheetPrices = priceRecord?.prices || {};
         const saved = [];
+        const puts = [];
         for (const id of ids) {
-          const existing = await storage.get('seller:item:' + id);
+          const key = 'seller:item:' + id;
+          const existing = existingMap.get(key) || null;
           const item = validateSellerItem(
             {productId: id, mode: existing?.mode || 'override', priceMode: 'manual', price: formatted},
             existing,
             {sheetPrice: sheetPrices[id] || ''}
           );
-          await storage.put('seller:item:' + id, item);
+          puts.push([key, item]);
           saved.push(item);
         }
+        if (puts.length) await batchPut(storage, puts);
         const meta = await bumpOverlayMeta(storage);
         return {saved, meta};
       });
@@ -1391,12 +1464,17 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       }
       const roundStep = [1, 100, 500, 1000].includes(Number(body?.roundStep)) ? Number(body.roundStep) : 100;
       const result = await state.blockConcurrencyWhile(async () => {
-        const priceRecord = await storage.get('prices:current');
+        const [priceRecord, existingMap] = await Promise.all([
+          storage.get('prices:current'),
+          batchGet(storage, ids.map(id => 'seller:item:' + id)),
+        ]);
         const sheetPrices = priceRecord?.prices || {};
         const saved = [];
+        const puts = [];
         let skipped = 0;
         for (const id of ids) {
-          const existing = await storage.get('seller:item:' + id);
+          const key = 'seller:item:' + id;
+          const existing = existingMap.get(key) || null;
           const currentText = existing && (existing.mode === 'custom' || existing.priceMode === 'manual')
             ? existing.price : sheetPrices[id];
           const currentNum = parseVndNumber(currentText);
@@ -1408,9 +1486,10 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
             priceMode: 'manual',
             price: nextNum,
           }, existing, {sheetPrice: sheetPrices[id] || ''});
-          await storage.put('seller:item:' + id, item);
+          puts.push([key, item]);
           saved.push(item);
         }
+        if (puts.length) await batchPut(storage, puts);
         const meta = saved.length ? await bumpOverlayMeta(storage) : ((await storage.get('seller:meta')) || {version: 0, updatedAt: null});
         return {saved, skipped, meta};
       });
@@ -1480,20 +1559,25 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     }
     const result = await state.blockConcurrencyWhile(async () => {
       if (replace) {
-        const existingKeys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k);
+        const existingKeys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k).filter(k => k !== 'seller:pool:count');
         for (let i = 0; i < existingKeys.length; i += 128) {
           await storage.delete(existingKeys.slice(i, i + 128));
         }
       }
       let imported = 0;
       let skipped = 0;
+      const puts = [];
       for (const raw of rawItems) {
         const valid = validatePoolItem(raw);
         if (!valid) { skipped++; continue; }
-        await storage.put('seller:pool:' + valid.productId, valid);
+        puts.push(['seller:pool:' + valid.productId, valid]);
         imported++;
       }
-      const total = (await listPrefix(storage, 'seller:pool:')).length;
+      if (puts.length) await batchPut(storage, puts);
+      const total = replace
+        ? new Set(puts.map(([k]) => k)).size
+        : (await listPrefix(storage, 'seller:pool:')).filter(([k]) => k !== 'seller:pool:count').length;
+      await storage.put('seller:pool:count', total);
       return {imported, skipped, total};
     });
     return json({ok: true, ...result});
@@ -1503,10 +1587,10 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     const query = stripAccents(cleanLine(body?.q, 120));
     const page = Math.max(1, Number.parseInt(body?.page, 10) || 1);
     const pageSize = Math.min(50, Math.max(5, Number.parseInt(body?.pageSize, 10) || 10));
-    const entries = await listPrefix(storage, 'seller:pool:');
+    const entries = (await listPrefix(storage, 'seller:pool:')).filter(([k]) => k !== 'seller:pool:count');
     const matched = [];
     for (const [, item] of entries) {
-      if (!item) continue;
+      if (!item || typeof item !== 'object') continue;
       if (!query) {
         matched.push(item);
         continue;
@@ -1527,10 +1611,11 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
 
   if (path === '/seller/pool/clear') {
     const deleted = await state.blockConcurrencyWhile(async () => {
-      const keys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k);
+      const keys = (await listPrefix(storage, 'seller:pool:')).map(([k]) => k).filter(k => k !== 'seller:pool:count');
       for (let i = 0; i < keys.length; i += 128) {
         await storage.delete(keys.slice(i, i + 128));
       }
+      await storage.put('seller:pool:count', 0);
       return keys.length;
     });
     return json({ok: true, deleted});

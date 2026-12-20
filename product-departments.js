@@ -76,35 +76,97 @@
   const definitions = departments.map(department => ({...department,
     productIds: department.productIds ? department.productIds.split(' ') : [],
   }));
-  const explicitIds = new Map(definitions.map(department => [department.id, new Set(department.productIds)]));
-  function departmentsFor(product) {
+  const deptById = new Map(definitions.map(department => [department.id, department]));
+  const explicitDeptsByProductId = new Map();
+  const groupToDepts = new Map();
+  for (const department of definitions) {
+    for (const groupId of department.groups) {
+      let list = groupToDepts.get(groupId);
+      if (!list) { list = []; groupToDepts.set(groupId, list); }
+      list.push(department);
+    }
+    for (const id of department.productIds) {
+      let list = explicitDeptsByProductId.get(id);
+      if (!list) { list = []; explicitDeptsByProductId.set(id, list); }
+      list.push(department);
+    }
+  }
+  const cache = new WeakMap();
+  function resolveEntry(product) {
+    if (product && typeof product === 'object') {
+      const hit = cache.get(product);
+      if (hit) return hit;
+    }
     const group = window.ANTIN_GROUPS.groupFor(product).id;
-    const customDepts = Array.isArray(product?.departments) ? product.departments : [];
-    return definitions.filter(department => department.groups.includes(group)
-      || explicitIds.get(department.id).has(String(product.productId))
-      || customDepts.includes(department.id));
+    const fromGroup = groupToDepts.get(group);
+    const fromExplicit = explicitDeptsByProductId.get(String(product.productId));
+    const customDepts = Array.isArray(product?.departments) && product.departments.length ? product.departments : null;
+    let list;
+    let idSet;
+    if (!fromExplicit && !customDepts) {
+      list = fromGroup || [];
+      idSet = null;
+    } else {
+      idSet = new Set();
+      list = [];
+      if (fromGroup) {
+        for (const dept of fromGroup) {
+          idSet.add(dept.id);
+          list.push(dept);
+        }
+      }
+      if (fromExplicit) {
+        for (const dept of fromExplicit) {
+          if (!idSet.has(dept.id)) { idSet.add(dept.id); list.push(dept); }
+        }
+      }
+      if (customDepts) {
+        for (const id of customDepts) {
+          const dept = deptById.get(id);
+          if (dept && !idSet.has(dept.id)) { idSet.add(dept.id); list.push(dept); }
+        }
+      }
+    }
+    const entry = {list, idSet};
+    if (product && typeof product === 'object') cache.set(product, entry);
+    return entry;
+  }
+  const groupDeptIdSets = new Map();
+  for (const [groupId, list] of groupToDepts) {
+    groupDeptIdSets.set(groupId, new Set(list.map(d => d.id)));
+  }
+  function departmentsFor(product) {
+    return resolveEntry(product).list;
   }
   function matches(product, selected = 'all') {
-    return selected === 'all' || departmentsFor(product).some(department => department.id === selected);
+    if (selected === 'all') return true;
+    const entry = resolveEntry(product);
+    if (entry.idSet) return entry.idSet.has(selected);
+    const group = window.ANTIN_GROUPS.groupFor(product).id;
+    return groupDeptIdSets.get(group)?.has(selected) || false;
   }
   function labelFor(id) {
-    return definitions.find(department => department.id === id)?.label || 'Tất cả khoa';
+    return deptById.get(id)?.label || 'Tất cả khoa';
   }
   // Facet counts include the other active facet, so each option's count equals
   // the result of selecting it, including zero. Search/category are applied first.
   function facetCounts(products, selectedGroup = 'all', selectedDepartment = 'all') {
     const groupCounts = {all: 0}, departmentCounts = {all: 0};
-    const add = (counts, id) => counts[id] = (counts[id] || 0) + 1;
     for (const product of products) {
-      if (matches(product, selectedDepartment)) {
-        add(groupCounts, 'all');
-        const group = window.ANTIN_GROUPS.groupFor(product);
-        add(groupCounts, group.id);
-        if (group.parent) add(groupCounts, group.parent);
+      const group = window.ANTIN_GROUPS.groupFor(product);
+      const entry = resolveEntry(product);
+      const deptMatch = selectedDepartment === 'all'
+        || (entry.idSet ? entry.idSet.has(selectedDepartment) : (groupDeptIdSets.get(group.id)?.has(selectedDepartment) || false));
+      if (deptMatch) {
+        groupCounts.all++;
+        groupCounts[group.id] = (groupCounts[group.id] || 0) + 1;
+        if (group.parent) groupCounts[group.parent] = (groupCounts[group.parent] || 0) + 1;
       }
-      if (window.ANTIN_GROUPS.matches(product, selectedGroup)) {
-        add(departmentCounts, 'all');
-        for (const department of departmentsFor(product)) add(departmentCounts, department.id);
+      if (selectedGroup === 'all' || group.id === selectedGroup || group.parent === selectedGroup) {
+        departmentCounts.all++;
+        for (const department of entry.list) {
+          departmentCounts[department.id] = (departmentCounts[department.id] || 0) + 1;
+        }
       }
     }
     return {groupCounts, departmentCounts};

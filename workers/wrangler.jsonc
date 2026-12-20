@@ -1,7 +1,7 @@
 {
   "name": "antin-orders",
   "main": "orders.mjs",
-  "compatibility_date": "2026-09-22",
+  "compatibility_date": "2026-12-20",
   "account_id": "d7c35715d5034b094edd71e3699b0800",
   "workers_dev": true,
   "preview_urls": false,
@@ -23,5 +23,8 @@
   "durable_objects": {
     "bindings": [{ "name": "ORDERS", "class_name": "OrderReceiver" },{ "name": "ACCOUNTS", "class_name": "CustomerAccounts" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OrderReceiver"] },{ "tag": "v2-accounts", "new_sqlite_classes": ["CustomerAccounts"] }]
+  "exports": {
+    "OrderReceiver": { "type": "durable-object", "storage": "sqlite" },
+    "CustomerAccounts": { "type": "durable-object", "storage": "sqlite" }
+  }
 }

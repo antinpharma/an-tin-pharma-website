@@ -47,10 +47,13 @@ function sameHex(a,b){
   for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);
   return diff===0;
 }
+const provinceByCode=new Map(locations.provinces.map(p=>[p.code,{province:p,wardsByCode:new Map(p.wards.map(w=>[w.code,w]))}]));
+
 export function validateProfile(body){
   const name=clean(body.name),address=clean(body.address);
-  const province=locations.provinces.find(p=>p.code===String(body.provinceCode));
-  const ward=province?.wards.find(w=>w.code===String(body.wardCode));
+  const provEntry=provinceByCode.get(String(body.provinceCode));
+  const province=provEntry?.province;
+  const ward=provEntry?.wardsByCode.get(String(body.wardCode));
   if(name.length<2||name.length>80)throw new AccountError('Họ tên cần từ 2 đến 80 ký tự.');
   if(!province||!ward)throw new AccountError('Vui lòng chọn tỉnh/thành phố và xã/phường tương ứng.');
   if(address.length<5||address.length>200)throw new AccountError('Địa chỉ cụ thể cần từ 5 đến 200 ký tự.');
@@ -74,8 +77,41 @@ export function verifyPassword(password,record){
 const publicProfile=user=>({id:user.id,phone:user.phone,email:user.email||'',...user.profile});
 
 export class CustomerAccounts{
-  constructor(state){this.state=state;}
+  constructor(state){
+    this.state=state;
+    this.alarmSet=false;
+    this.sessionRates=new Map();
+  }
+  async ensureAlarm(now=Date.now()){
+    if(this.alarmSet)return;
+    if(!await this.state.storage.getAlarm())await this.state.storage.setAlarm(now+DAY);
+    this.alarmSet=true;
+  }
+  checkSessionRate(client){
+    const now=Date.now();
+    const prev=this.sessionRates.get(client);
+    const record=prev&&prev.until>now?prev:{count:0,until:now+60000};
+    if(record.count>=100)throw new AccountError('Bạn đã thử nhiều lần. Vui lòng chờ ít phút rồi thử lại.',429);
+    record.count++;
+    this.sessionRates.set(client,record);
+    if(this.sessionRates.size>1000){
+      for(const [k,v] of this.sessionRates)if(v.until<=now)this.sessionRates.delete(k);
+    }
+  }
   async fetch(request){
+    // Read-only /auth/me skips blockConcurrencyWhile and in-storage rate writes so
+    // session checks on /prices, /orders, and page loads never queue behind scrypt logins.
+    const path=new URL(request.url).pathname;
+    if(path==='/auth/me'){
+      try{
+        const client=request.headers.get('X-Client-Key')||'unknown';
+        this.checkSessionRate(client);
+        const {user,session}=await this.session(request);
+        return json({ok:true,profile:publicProfile(user),expiresAt:session.expiresAt});
+      }catch(error){
+        return json({error:error instanceof AccountError?error.message:'Dịch vụ tài khoản tạm thời chưa sẵn sàng.'},error instanceof AccountError?error.status:503);
+      }
+    }
     // Catch expected validation/auth errors inside the gate: a thrown callback
     // resets a real Durable Object and aborts the response.
     return this.state.blockConcurrencyWhile(async()=>{
@@ -89,7 +125,7 @@ export class CustomerAccounts{
     const record=previous&&previous.until>now?previous:{count:0,until:now+windowMs};
     if(record.count>=limit)throw new AccountError('Bạn đã thử nhiều lần. Vui lòng chờ ít phút rồi thử lại.',429);
     record.count++;await storage.put('rate:'+key,record);
-    if(!await storage.getAlarm())await storage.setAlarm(now+DAY);
+    await this.ensureAlarm(now);
   }
   async session(request){
     const authorization=request.headers.get('Authorization')||'';
@@ -104,14 +140,21 @@ export class CustomerAccounts{
   async createSession(user){
     const token=randomHex(32),key='session:'+await digest(token),expiresAt=Date.now()+8*HOUR;
     const sessions=user.sessions||[];
-    while(sessions.length>=5)await this.state.storage.delete(sessions.shift());
+    const evicted=[];
+    while(sessions.length>=5)evicted.push(sessions.shift());
+    if(evicted.length)await this.state.storage.delete(evicted);
     sessions.push(key);user.sessions=sessions;
-    await this.state.storage.put('user:'+user.id,user);
-    await this.state.storage.put(key,{userId:user.id,expiresAt});
-    if(!await this.state.storage.getAlarm())await this.state.storage.setAlarm(Date.now()+DAY);
+    await Promise.all([
+      this.state.storage.put('user:'+user.id,user),
+      this.state.storage.put(key,{userId:user.id,expiresAt}),
+    ]);
+    await this.ensureAlarm();
     return {ok:true,token,expiresAt,profile:publicProfile(user)};
   }
-  async revoke(user){for(const key of user.sessions||[])await this.state.storage.delete(key);user.sessions=[];}
+  async revoke(user){
+    if(user.sessions?.length)await this.state.storage.delete(user.sessions);
+    user.sessions=[];
+  }
   async findUserByIdentifier(identifier){
     const key=`${identifier.kind}:${await digest(identifier.value)}`;
     const id=await this.state.storage.get(key);
@@ -138,7 +181,7 @@ export class CustomerAccounts{
       const salt=randomHex(16);
       const codeHash=await digest(salt+':'+code);
       await storage.put('reset:'+user.id,{salt,codeHash,expiresAt:now+15*60000,attempts:0,createdAt:now});
-      if(!await storage.getAlarm())await storage.setAlarm(now+DAY);
+      await this.ensureAlarm(now);
       return json({ok:true,found:true,userId:user.id,code,user:{name:user.profile?.name||'',phone:user.phone,email:user.email||''}});
     }
     if(path==='/auth/reset/confirm'){
@@ -181,12 +224,19 @@ export class CustomerAccounts{
         validatePassword(body.password);
         if(body.password!==body.confirmPassword)throw new AccountError('Mật khẩu nhập lại chưa trùng khớp.');
         if(body.consent!==true)throw new AccountError('Vui lòng đồng ý lưu thông tin để tạo tài khoản.');
-        if(await storage.get(phoneKey))throw new AccountError('Không thể đăng ký số điện thoại này. Hãy thử đăng nhập hoặc bấm Quên mật khẩu.',409);
-        if(emailKey&&await storage.get(emailKey))throw new AccountError('Email này đã được dùng cho tài khoản khác. Hãy thử đăng nhập hoặc dùng email khác.',409);
+        const [existingPhone,existingEmail]=await Promise.all([
+          storage.get(phoneKey),
+          emailKey?storage.get(emailKey):Promise.resolve(null),
+        ]);
+        if(existingPhone)throw new AccountError('Không thể đăng ký số điện thoại này. Hãy thử đăng nhập hoặc bấm Quên mật khẩu.',409);
+        if(existingEmail)throw new AccountError('Email này đã được dùng cho tài khoản khác. Hãy thử đăng nhập hoặc dùng email khác.',409);
         const user={id:crypto.randomUUID(),phone,...(email?{email}:{}),profile,password:passwordRecord(body.password),createdAt:Date.now(),sessions:[]};
         // Serialize uniqueness check + writes in the Durable Object.
-        await storage.put('user:'+user.id,user);await storage.put(phoneKey,user.id);
-        if(emailKey)await storage.put(emailKey,user.id);
+        await Promise.all([
+          storage.put('user:'+user.id,user),
+          storage.put(phoneKey,user.id),
+          ...(emailKey?[storage.put(emailKey,user.id)]:[]),
+        ]);
         return json(await this.createSession(user),201);
       }
       const identifier=normalizeIdentifier(body.identifier??body.phone??body.email);
@@ -198,11 +248,12 @@ export class CustomerAccounts{
       if(!valid||!user)throw new AccountError('Số điện thoại/email hoặc mật khẩu chưa đúng.',401);
       return json(await this.createSession(user));
     }
-    await this.rate('session:'+client,100,60000);
+    this.checkSessionRate(client);
     const {user,key,session}=await this.session(request);
     if(path==='/auth/me')return json({ok:true,profile:publicProfile(user),expiresAt:session.expiresAt});
     if(path==='/auth/logout'){
-      await storage.delete(key);user.sessions=user.sessions.filter(value=>value!==key);await storage.put('user:'+user.id,user);
+      user.sessions=user.sessions.filter(value=>value!==key);
+      await Promise.all([storage.delete(key),storage.put('user:'+user.id,user)]);
       return json({ok:true});
     }
     if(path==='/auth/profile'){
@@ -226,9 +277,10 @@ export class CustomerAccounts{
       await this.rate('password:'+user.id,5,15*60000);
       if(!verifyPassword(body.currentPassword,user.password))throw new AccountError('Mật khẩu hiện tại chưa đúng.',403);
       if(path==='/auth/delete'){
-        await this.revoke(user);await storage.delete('user:'+user.id);await storage.delete('phone:'+await digest(user.phone));
-        if(user.email)await storage.delete('email:'+await digest(user.email));
-        await storage.delete('reset:'+user.id);
+        await this.revoke(user);
+        const keysToDelete=['user:'+user.id,'phone:'+await digest(user.phone),'reset:'+user.id];
+        if(user.email)keysToDelete.push('email:'+await digest(user.email));
+        await storage.delete(keysToDelete);
         return json({ok:true});
       }
       validatePassword(body.password);
@@ -240,6 +292,8 @@ export class CustomerAccounts{
   }
   async alarm(){
     const now=Date.now();
+    this.alarmSet=false;
+    for(const [k,v] of this.sessionRates)if(v.until<=now)this.sessionRates.delete(k);
     for(const prefix of ['session:','rate:','reset:']){
       let startAfter;
       do{
@@ -250,5 +304,6 @@ export class CustomerAccounts{
       }while(startAfter);
     }
     await this.state.storage.setAlarm(now+DAY);
+    this.alarmSet=true;
   }
 }

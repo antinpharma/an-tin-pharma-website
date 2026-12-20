@@ -11,8 +11,9 @@ export function priceVnd(product,quantity=1) {
 const prefix = accountId => 'history:'+encodeURIComponent(accountId)+':';
 export function historySnapshot(order,products,time) {
   if(!order.accountId) return null;
+  const byId=new Map(products.map(p=>[String(p.productId),p]));
   const items=order.items.map(item=>{
-    const product=products.find(p=>String(p.productId)===item.productId);
+    const product=byId.get(item.productId);
     return {...item,name:line(product.name),price:priceVnd(product,item.quantity)};
   });
   return {key:prefix(order.accountId)+String(9999999999999-time).padStart(13,'0')+':'+order.requestId,

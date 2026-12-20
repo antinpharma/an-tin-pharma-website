@@ -5,7 +5,7 @@ import {mkdtemp, readFile, rm, access} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from './website.mjs';
-import {buildSite} from '../scripts/build-site.mjs';
+import {buildSite, minifyCss} from '../scripts/build-site.mjs';
 import {renderUpdate} from '../scripts/sync-prices.mjs';
 
 test('serves /index.html directly with 200 OK and preserves query string', async () => {
@@ -81,7 +81,14 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
     await buildSite({outDir: cfOut, includeCloudflareHeaders: true});
     const headersText = await readFile(join(cfOut, '_headers'), 'utf8');
     assert.match(headersText, /X-Content-Type-Options: nosniff/);
+    assert.match(headersText, /X-Frame-Options: SAMEORIGIN/);
+    assert.match(headersText, /Permissions-Policy:/);
+    assert.match(headersText, /\/style\.css[\s\S]*Cache-Control: public, max-age=604800/);
+    assert.match(headersText, /\/app\.js[\s\S]*Cache-Control: public, max-age=604800/);
     assert.match(headersText, /X-Robots-Tag: noindex/);
+    const rawCss = await readFile(join(process.cwd(), 'style.css'), 'utf8');
+    const builtCss = await readFile(join(cfOut, 'style.css'), 'utf8');
+    assert.ok(builtCss.length < rawCss.length, 'buildSite must minify style.css');
     assert.ok(
       headersText.indexOf('/images/sheet/*') > headersText.indexOf('/images/*'),
       '/images/sheet/* must come after /images/* so immutable cache overrides general image rule'
@@ -138,4 +145,24 @@ test('renderUpdate updates both preload link and deferred catalogue script in in
   const expectedVersion = createHash('sha256').update(out.catalogue).digest('hex').slice(0, 12);
   assert.ok(out.html.includes(`<link rel="preload" href="catalogue.js?v=${expectedVersion}" as="script">`));
   assert.ok(out.html.includes(`<script src="catalogue.js?v=${expectedVersion}" defer></script>`));
+});
+
+test('minifyCss strips comments and whitespace while preserving strings, calc() and descendant pseudo-classes', () => {
+  const input = [
+    '/* Header comment */',
+    '.card :hover {',
+    '  content: "keep /* not a comment */ : ; spaces";',
+    '  width: calc(100% - 24px);',
+    '  padding: 10px 12px;',
+    '}',
+    '@media (max-width: 640px) and (min-width: 320px) {',
+    '  .box > span { margin: 0; }',
+    '}',
+  ].join('\n');
+  const out = minifyCss(input);
+  assert.doesNotMatch(out, /Header comment/);
+  assert.ok(out.includes('.card :hover{'));
+  assert.ok(out.includes('content:"keep /* not a comment */ : ; spaces"'));
+  assert.ok(out.includes('width:calc(100% - 24px)'));
+  assert.ok(out.includes('@media (max-width:640px) and (min-width:320px){.box>span{margin:0}}'));
 });

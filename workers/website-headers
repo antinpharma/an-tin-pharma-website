@@ -1,6 +1,8 @@
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 /
   Cache-Control: public, max-age=0, must-revalidate
@@ -13,6 +15,30 @@
 
 /data/catalogue-status.json
   Cache-Control: public, max-age=0, must-revalidate
+
+/style.css
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/app.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/accounts.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/customer-tools.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/config.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/product-groups.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/product-departments.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/data/locations.json
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 
 /logo.svg
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000

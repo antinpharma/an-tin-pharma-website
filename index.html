@@ -11,9 +11,8 @@
   <link rel="preconnect" href="https://api.antinpharma.vn" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" as="style">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
-  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap"></noscript>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap"></noscript>
   <meta property="og:type" content="website">
   <meta property="og:locale" content="vi_VN">
   <meta property="og:site_name" content="An Tín Pharma">
@@ -29,13 +28,20 @@
   <meta name="twitter:description" content="Tra cứu hoạt chất, chỉ định, phân loại thuốc kê đơn &amp; không kê đơn. Đăng nhập để xem giá và đặt hàng tại antinpharma.vn.">
   <meta name="twitter:image" content="https://antinpharma.vn/images/og-share.png">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="preload" href="style.css?v=20261220-perf-1" as="style">
+  <link rel="preload" href="style.css?v=20261220-perf-2" as="style">
   <link rel="preload" href="catalogue.js?v=a96528bede9c" as="script">
-  <link rel="preload" href="app.js?v=20261220-perf-1" as="script">
-  <link rel="stylesheet" href="style.css?v=20261220-perf-1">
+  <link rel="preload" href="app.js?v=20261220-perf-2" as="script">
+  <link rel="preload" href="https://api.antinpharma.vn/catalog/overlay" as="fetch" crossorigin>
+  <link rel="stylesheet" href="style.css?v=20261220-perf-2">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"An Tín Pharma","url":"https://antinpharma.vn/","logo":"https://antinpharma.vn/logo.svg","sameAs":["https://www.facebook.com/profile.php?id=61594629503087","https://zalo.me/4421242006656427924"]}</script>
 </head>
 <body>
+<svg class="sr-only" aria-hidden="true" focusable="false">
+  <symbol id="ic-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+  <symbol id="ic-pill" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></symbol>
+  <symbol id="ic-cart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3h2l2.4 12h11.2L21 7H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></symbol>
+  <symbol id="ic-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+</svg>
 <header class="header">
   <div class="top-bar">
     <div class="wrap top-bar-inner">
@@ -63,7 +69,7 @@
   <div class="header-main">
     <div class="wrap nav">
       <a class="logo" href="#top" aria-label="An Tín Pharma" data-reset-catalog>
-        <span class="logo-mark"><img src="logo.svg" alt="Logo An Tín Pharma"></span>
+        <span class="logo-mark"><img src="logo.svg" alt="Logo An Tín Pharma" width="38" height="38" decoding="async"></span>
         <div class="brand"><strong>An Tín Pharma</strong><span>An Tâm · Uy Tín · Minh Bạch</span></div>
       </a>
 
@@ -399,7 +405,7 @@
   <div class="wrap footer-grid">
     <div class="footer-col footer-col-brand">
       <div class="footer-brand">
-        <span class="footer-logo-mark"><img src="logo.svg" alt=""></span>
+        <span class="footer-logo-mark"><img src="logo.svg" alt="" width="42" height="42" loading="lazy" decoding="async"></span>
         <div>
           <strong>CÔNG TY TNHH DƯỢC PHẨM AN TÍN</strong>
           <span class="footer-tagline">Nền tảng danh mục dược phẩm: antinpharma.vn (An Tín Pharma)</span>
@@ -469,7 +475,7 @@
 <aside class="mobile-nav-drawer" id="mobileNavDrawer" aria-label="Menu điều hướng di động" hidden>
   <div class="mobile-nav-head">
     <div class="logo">
-      <span class="logo-mark"><img src="logo.svg" alt=""></span>
+      <span class="logo-mark"><img src="logo.svg" alt="" width="38" height="38" loading="lazy" decoding="async"></span>
       <div class="brand"><strong>An Tín Pharma</strong><span>An Tâm · Uy Tín</span></div>
     </div>
     <button type="button" class="icon-button" id="closeMobileNav" aria-label="Đóng menu">×</button>
@@ -662,10 +668,10 @@
 
 <script src="config.js?v=20261220-api-1" defer></script>
 <script src="catalogue.js?v=a96528bede9c" defer></script>
-<script src="product-groups.js?v=20261215-sellercenter-1" defer></script>
-<script src="product-departments.js?v=20261215-sellercenter-1" defer></script>
-<script src="accounts.js?v=20261220-perf-1" defer></script>
+<script src="product-groups.js?v=20261220-perf-2" defer></script>
+<script src="product-departments.js?v=20261220-perf-2" defer></script>
+<script src="accounts.js?v=20261220-perf-2" defer></script>
 <script src="customer-tools.js?v=20261214-auth-hardening-1" defer></script>
-<script src="app.js?v=20261220-perf-1" defer></script>
+<script src="app.js?v=20261220-perf-2" defer></script>
 </body>
 </html>

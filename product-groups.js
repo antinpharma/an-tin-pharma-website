@@ -149,6 +149,7 @@
   };
   const byProduct = Object.create(null);
   const groups = new Map(sections.flatMap(section => section.children.map(group => [group.id, {...group, parent: section.id}])));
+  const sectionLabels = new Map(sections.map(section => [section.id, section.label]));
   const unassigned = {id: 'unassigned', label: 'Chưa phân nhóm'};
   for (const [group, ids] of Object.entries(assignments)) {
     if (!groups.has(group)) throw new Error('Unknown product group: ' + group);
@@ -162,9 +163,10 @@
     return groups.get(byProduct[String(product.productId)]) || unassigned;
   }
   function matches(product, selected = 'all') {
+    if (selected === 'all') return true;
     const group = groupFor(product);
-    return selected === 'all' || group.id === selected || group.parent === selected;
+    return group.id === selected || group.parent === selected;
   }
-  function labelFor(id) { return groups.get(id)?.label || sections.find(section => section.id === id)?.label || (id === 'unassigned' ? unassigned.label : 'Tất cả nhóm sản phẩm'); }
+  function labelFor(id) { return groups.get(id)?.label || sectionLabels.get(id) || (id === 'unassigned' ? unassigned.label : 'Tất cả nhóm sản phẩm'); }
   window.ANTIN_GROUPS = {sections, groupFor, matches, labelFor};
 })();

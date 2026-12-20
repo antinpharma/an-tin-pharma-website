@@ -679,12 +679,44 @@ test('pharma brand banners save with validation and expose only active banners v
   assert.equal(boot.banners.length, 2);
 
   // Public overlay returns ONLY active banners with resolved workerOrigin image URL
-  const overlay = await (await worker.fetch(new Request('https://worker.test/catalog/overlay', {
+  const overlayRes = await worker.fetch(new Request('https://worker.test/catalog/overlay', {
     method: 'GET',
     headers: {Origin: 'https://antinpharma.vn'},
-  }), env)).json();
+  }), env);
+  assert.equal(overlayRes.status, 200);
+  const overlayEtag = overlayRes.headers.get('ETag');
+  assert.match(overlayEtag || '', /^"ov-\d+-/);
+  const overlay = await overlayRes.json();
   assert.equal(overlay.ok, true);
   assert.equal(overlay.banners.length, 1);
   assert.equal(overlay.banners[0].id, 'domesco-q4');
   assert.equal(overlay.banners[0].image, 'https://worker.test/media/abcdef0123456789abcdef01.webp');
+
+  // If-None-Match returns 304 Not Modified and HEAD returns 200 with empty body
+  const notMod = await worker.fetch(new Request('https://worker.test/catalog/overlay', {
+    method: 'GET',
+    headers: {'If-None-Match': overlayEtag},
+  }), env);
+  assert.equal(notMod.status, 304);
+  assert.equal(await notMod.text(), '');
+
+  const headRes = await worker.fetch(new Request('https://worker.test/catalog/overlay', {method: 'HEAD'}), env);
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get('ETag'), overlayEtag);
+  assert.equal(await headRes.text(), '');
+
+  // Pool import tracks seller:pool:count so /seller/bootstrap avoids scanning seller:pool:*
+  await sellerPost(env, '/seller/pool/import', {
+    replace: true,
+    items: [{productId: '5001', name: 'Pool Item', brand: 'Test'}],
+  }, token);
+  let poolListCalls = 0;
+  const origList = st.storage.list;
+  st.storage.list = async opts => {
+    if (opts?.prefix === 'seller:pool:') poolListCalls++;
+    return origList(opts);
+  };
+  const bootFast = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: false}, token)).json();
+  assert.equal(bootFast.poolCount, 1);
+  assert.equal(poolListCalls, 0, '/seller/bootstrap should use seller:pool:count instead of listing all pool items');
 });

@@ -151,3 +151,24 @@ test('email login, 8-char password minimum, profile email update, and Zalo 6-dig
   assert.equal((await post('/auth/delete',{currentPassword:'newpass88'},confirmed.data.token)).status,200);
   assert.equal([...accState.data.keys()].some(k=>k.startsWith('email:')||k.startsWith('phone:')||k.startsWith('user:')||k.startsWith('reset:')),false);
 });
+
+test('/auth/me bypasses blockConcurrencyWhile and avoids DO storage writes while enforcing session rate limits',async()=>{
+  const state=memoryState();
+  let puts=0,locks=0;
+  const origPut=state.storage.put,origLock=state.blockConcurrencyWhile;
+  state.storage.put=async(k,v)=>{puts++;return origPut(k,v);};
+  state.blockConcurrencyWhile=fn=>{locks++;return origLock(fn);};
+  const api=client(new CustomerAccounts(state)),secret=password();
+  const reg=await api('register',registration(secret));
+  assert.equal(reg.status,201);
+  puts=0;locks=0;
+  for(let i=0;i<5;i++){
+    const res=await api('me',{},reg.token,'fast-ip');
+    assert.equal(res.status,200);
+    assert.equal(res.profile.id,reg.profile.id);
+  }
+  assert.equal(puts,0,'/auth/me must not write rate-limit records into DO storage');
+  assert.equal(locks,0,'/auth/me must not acquire blockConcurrencyWhile');
+  for(let i=5;i<100;i++)assert.equal((await api('me',{},reg.token,'fast-ip')).status,200);
+  assert.equal((await api('me',{},reg.token,'fast-ip')).status,429);
+});

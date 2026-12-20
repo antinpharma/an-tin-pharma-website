@@ -79,7 +79,7 @@ export async function syncImages(root, products, values, fetchImpl = fetch) {
         const url = new URL(source);
         // Product-image CDN supplied in the backup or trusted Seller Center media storage; no arbitrary hosts.
         const allowedThuocsi = url.hostname === 'cdn-gcs.thuocsi.vn';
-        const allowedSellerMedia = url.hostname === 'antin-orders.minhtran123hehe.workers.dev'
+        const allowedSellerMedia = (url.hostname === 'antin-orders.minhtran123hehe.workers.dev' || url.hostname === 'api.antinpharma.vn')
           && /^\/media\/[a-f0-9]{24}\.(?:webp|jpg|png|gif|avif)$/.test(url.pathname);
         if (url.protocol !== 'https:' || (!allowedThuocsi && !allowedSellerMedia) || url.username || url.password || url.port) throw new Error('Unsupported image host');
         const cached = manifest[id];

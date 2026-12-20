@@ -462,16 +462,19 @@ test('syncImages allows Seller Center media host URLs and still rejects arbitrar
       [],
       ['product_id', 'sales_region_code', 'link ảnh URL'],
       ['2001870', 'MIENNAM', 'https://antin-orders.minhtran123hehe.workers.dev/media/0123456789abcdef01234567.png'],
+      ['2001871', 'MIENNAM', 'https://api.antinpharma.vn/media/fedcba9876543210fedcba98.png'],
       ['9999', 'MIENNAM', 'https://evil.example.com/pic.png'],
     ];
     const prods = [
       { productId: '2001870', name: 'Ameflu', image: '' },
+      { productId: '2001871', name: 'Ameflu API', image: '' },
       { productId: '9999', name: 'BadHost', image: 'images/old.png' },
     ];
     const fakeFetch = async () => new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png' } });
     const res = await syncImages(dir, prods, values, fakeFetch);
-    assert.equal(res.downloaded, 1);
+    assert.equal(res.downloaded, 2);
     assert.match(res.products.find(p => p.productId === '2001870').image, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
+    assert.match(res.products.find(p => p.productId === '2001871').image, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
     assert.equal(res.products.find(p => p.productId === '9999').image, 'images/old.png');
     assert.equal(res.failures.length, 1);
     assert.equal(res.failures[0].productId, '9999');

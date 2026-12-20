@@ -689,6 +689,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
   display:flex;
   gap:8px;
   flex-wrap:wrap;
+  min-height:36px;
   margin-bottom:20px;
 }
 .chip{
@@ -967,6 +968,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
    Right Results Column — Toolbar, Active Filters & Product Grid
    ========================================================================== */
 .catalogue-results{min-width:0}
+.catalogue-results{scroll-margin-top:calc(var(--header-height,165px) + 14px)}
 .catalogue-results.is-searching{min-height:calc(100dvh - var(--header-height,165px) - 24px)}
 
 .catalog-toolbar{
@@ -2083,6 +2085,10 @@ body.has-cart .floating-zalo{bottom:96px}
 }
 
 @media(max-width:1023px){
+  .filter-bar-inner{gap:5px}
+  .filter-toggle,.nav-link-btn,.nav-highlight-pill{padding:6px 10px;font-size:12.5px;gap:6px}
+  .mega-toggle{padding:6px 12px}
+  .filter-bar .feedback-toggle{display:none}
   .catalogue-layout{grid-template-columns:1fr}
   .toolbar-filter-btn{display:inline-flex}
   .filter-sidebar{
@@ -2266,7 +2272,7 @@ body.has-cart .floating-zalo{bottom:96px}
   border:1px solid #cce7e2;
   background:var(--teal-900);
 }
-.ad-viewport{overflow:hidden;width:100%}
+.ad-viewport{overflow:hidden;width:100%;min-height:190px}
 .ad-slides{
   display:flex;
   transition:transform .48s cubic-bezier(.22,1,.36,1);
@@ -2276,7 +2282,7 @@ body.has-cart .floating-zalo{bottom:96px}
   flex:0 0 100%;
   min-width:100%;
   position:relative;
-  min-height:158px;
+  min-height:190px;
   display:grid;
   grid-template-columns:minmax(0,1fr) 260px;
   gap:20px;
@@ -2488,6 +2494,7 @@ body.has-cart .floating-zalo{bottom:96px}
   display:flex;
   align-items:center;
   gap:8px;
+  min-height:38px;
   overflow-x:auto;
   padding-bottom:2px;
   scrollbar-width:thin;
@@ -2570,15 +2577,17 @@ body.has-cart .floating-zalo{bottom:96px}
 .wh-chip.is-out .wh-dot{background:#ef4444}
 
 @media(max-width:860px){
-  .ad-slide{grid-template-columns:1fr;padding:18px 44px 30px;min-height:146px}
+  .ad-viewport,.ad-slide{min-height:156px}
+  .ad-slide{grid-template-columns:1fr;padding:18px 44px 30px}
   .ad-slide-badge-card{display:none}
   .ad-slide-title{font-size:19px}
 }
 @media(max-width:640px){
   .brand-ads-strip{margin-bottom:14px;gap:8px}
   .ad-carousel{border-radius:13px}
-  .ad-slide{padding:15px 38px 28px;min-height:136px}
-  .ad-slide.has-image{min-height:146px;padding:14px 38px 28px}
+  .ad-viewport,.ad-slide,.ad-slide.has-image{min-height:146px}
+  .ad-slide{padding:15px 38px 28px}
+  .ad-slide.has-image{padding:14px 38px 28px}
   .ad-slide-title{font-size:16.5px}
   .ad-slide-sub{font-size:12px}
   .ad-slide-cta{padding:6px 13px;font-size:11.5px}
@@ -2586,6 +2595,10 @@ body.has-cart .floating-zalo{bottom:96px}
   .ad-prev{left:6px}
   .ad-next{right:6px}
   .brand-rail{padding:8px 10px}
+  .brand-rail-label{white-space:nowrap;font-size:10.5px;letter-spacing:.04em}
+  .brand-rail-cta{font-size:11px}
+  .brand-rail-list{min-height:34px;scrollbar-width:none;padding-bottom:0}
+  .brand-rail-list::-webkit-scrollbar{display:none}
   .brand-rail-pill{padding:5px 9px 5px 6px;font-size:11.5px;gap:6px}
   .brand-rail-mono{width:20px;height:20px;font-size:9.5px}
   .wh-pill{font-size:9.5px;padding:1.5px 5.5px}

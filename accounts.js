@@ -196,5 +196,5 @@
     }
   }
   const ready=restoreSession();
-  window.AntinAccount={open,ready,get profile(){return profile;},headers:()=>token?{Authorization:'Bearer '+token}:{},expire:clear};
+  window.AntinAccount={open,ready,get profile(){return profile;},hasToken:()=>Boolean(token),headers:()=>token?{Authorization:'Bearer '+token}:{},expire:clear};
 })();

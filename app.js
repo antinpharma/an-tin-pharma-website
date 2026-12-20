@@ -7,9 +7,25 @@ const FALLBACK_PRODUCTS = (Array.isArray(window.ANTIN_PRODUCTS) && window.ANTIN_
 let products = [...FALLBACK_PRODUCTS];
 let visibleProductsCache = [];
 let productByKey = new Map();
+let catalogVersion = 0;
+let categoryCountsCache = null;
+let featuredBrandsRenderedVersion = -1;
+let sidebarWarehousesKey = '';
+let sidebarBrandsKey = '';
+let sidebarBrandsBaseKey = '';
+let sidebarBrandsBaseList = [];
+let sidebarBrandsBaseCount = 0;
+const megaPreviewCache = new Map();
+let groupsRenderedVersion = -1;
+let departmentsRenderedVersion = -1;
+let lastCandidates = [];
+let facetsDirty = true;
 let lastOverlayBannersKey = '';
 let lastOverlayItemsKey = '';
 let searchDebounceTimer = null;
+let suggestDebounceTimer = null;
+const OVERLAY_CACHE_KEY = 'antin-overlay-v1';
+const OVERLAY_CACHE_MAX_AGE = 15 * 60000;
 let categories = ['Tất cả'];
 let activeCategory = 'Tất cả';
 let activeGroup = 'all';
@@ -35,6 +51,7 @@ const SAVED_STORAGE_KEY = 'antin-saved-v1';
 let cartAccountId = null;
 const PRIVATE_PRICES = CONFIG.PRIVATE_PRICES === true;
 let privatePrices = null;
+let privatePricesToken = '';
 let priceState = PRIVATE_PRICES ? 'locked' : 'ready';
 let priceRequestSeq = 0;
 const MAX_QUANTITY = 9999;
@@ -82,6 +99,12 @@ function setProducts(nextList){
   products = Array.isArray(nextList) ? nextList : [];
   visibleProductsCache = [];
   productByKey = new Map();
+  catalogVersion++;
+  categoryCountsCache = null;
+  sidebarBrandsBaseKey = '';
+  sidebarBrandsKey = '';
+  sidebarWarehousesKey = '';
+  megaPreviewCache.clear();
   for(const p of products){
     if(p && p.visible){
       visibleProductsCache.push(p);
@@ -115,7 +138,7 @@ function priceSlotMarkup(p,compact=false){
   if(isSignedIn() && priceState==='error'){
     return `<button type="button" class="price-locked price-retry" data-price-action="retry">${compact?'Lỗi tải giá · Thử lại':'Chưa tải được giá · Thử lại'}</button>`;
   }
-  return `<button type="button" class="price-locked" data-price-action="login"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>${compact?'Đăng nhập xem giá':'Đăng nhập để xem giá'}</span></button>`;
+  return `<button type="button" class="price-locked" data-price-action="login"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><use href="#ic-lock"/></svg><span>${compact?'Đăng nhập xem giá':'Đăng nhập để xem giá'}</span></button>`;
 }
 function syncPriceSlots(){
   document.querySelectorAll('[data-price-key]').forEach(slot=>{
@@ -127,32 +150,39 @@ function syncPriceSlots(){
 async function loadPrivatePrices(){
   if(!PRIVATE_PRICES) return;
   const seq=++priceRequestSeq;
-  if(!isSignedIn() || !CONFIG.ORDER_API_URL){
-    privatePrices=null; priceState='locked'; syncPriceSlots(); return;
+  const authHeaders=window.AntinAccount?.headers?.()||{};
+  const authToken=authHeaders.Authorization||'';
+  if(!authToken || !CONFIG.ORDER_API_URL){
+    privatePrices=null; privatePricesToken=''; priceState='locked'; syncPriceSlots(); return;
   }
-  priceState='loading'; syncPriceSlots();
+  privatePricesToken=authToken;
+  priceState='loading';
+  if(isSignedIn()) syncPriceSlots();
   const url=new URL('/prices',CONFIG.ORDER_API_URL).href;
   for(let attempt=0;attempt<2;attempt++){
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
     try{
       const response=await fetch(url,{
-        method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},
+        method:'POST',headers:{'Content-Type':'application/json',Authorization:authToken},
         body:'{}',credentials:'omit',redirect:'error',signal:controller.signal
       });
       const data=await response.json().catch(()=>null);
       if(seq!==priceRequestSeq) return;
       if(response.status===401){
-        privatePrices=null; priceState='locked'; window.AntinAccount?.expire(); syncPriceSlots(); return;
+        privatePrices=null; privatePricesToken=''; priceState='locked'; window.AntinAccount?.expire(); syncPriceSlots(); return;
       }
       if(!response.ok || data?.ok!==true || !data.prices || typeof data.prices!=='object'){
         if(attempt===0 && response.status>=500) { await new Promise(r=>setTimeout(r,700)); continue; }
         throw new Error();
       }
-      privatePrices=data.prices; priceState='ready'; syncPriceSlots(); return;
+      privatePrices=data.prices; priceState='ready';
+      if(isSignedIn()) syncPriceSlots();
+      return;
     }catch{
       if(seq!==priceRequestSeq) return;
       if(attempt===0){ await new Promise(r=>setTimeout(r,700)); continue; }
-      privatePrices=null; priceState='error'; syncPriceSlots();
+      privatePrices=null; privatePricesToken=''; priceState='error';
+      if(isSignedIn()) syncPriceSlots();
     }finally{clearTimeout(timeout);}
   }
 }
@@ -238,12 +268,19 @@ function totalLabel(rows){
   const summary=totals(rows);
   return summary.unknown===rows.length && rows.length ? 'Liên hệ' : money(summary.amount);
 }
-function productImage(p,priority=false){
+function productImage(p,priority=false,compact=false){
   const source=p.imageThumb||p.image;
-  const variants=p.imageThumb&&p.imageRetina?` srcset="${esc(p.imageThumb)} 1x, ${esc(p.imageRetina)} 2x"`:'';
+  if(!source) return '<span class="image-placeholder">Ảnh sản phẩm</span>';
   const fallback=p.image&&source!==p.image?` data-full-src="${esc(p.image)}"`:'';
-  return source ? `<img src="${esc(source)}"${variants}${fallback} alt="${esc(p.name)}" width="320" height="320" loading="${priority?'eager':'lazy'}" decoding="async"${priority?' fetchpriority="high"':''}>`
-    : '<span class="image-placeholder">Ảnh sản phẩm</span>';
+  if(compact){
+    return `<img src="${esc(source)}"${fallback} alt="${esc(p.name)}" width="64" height="64" loading="lazy" decoding="async">`;
+  }
+  const variants=p.imageThumb&&p.imageRetina
+    ? ` srcset="${esc(p.imageThumb)} 320w, ${esc(p.imageRetina)} 640w" sizes="(max-width:640px) 44vw, (max-width:1240px) 24vw, 220px"`
+    : '';
+  const eager=priority==='high'||priority==='eager'||priority===true;
+  const fp=priority==='high'?' fetchpriority="high"':'';
+  return `<img src="${esc(source)}"${variants}${fallback} alt="${esc(p.name)}" width="320" height="320" loading="${eager?'eager':'lazy'}" decoding="async"${fp}>`;
 }
 
 function quantityControl(p,mode='default'){
@@ -255,7 +292,7 @@ function quantityControl(p,mode='default'){
       <div class="qty-center">
         ${out
           ? `<button type="button" class="qty-zalo-btn" data-contact="Zalo" data-key="${esc(key)}">Hỏi Zalo</button>`
-          : `<button type="button" class="qty-add-btn" data-cart-action="increase" data-key="${esc(key)}" aria-label="Thêm ${esc(p.name)} vào giỏ"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3h2l2.4 12h11.2L21 7H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg><span>Thêm</span></button>
+          : `<button type="button" class="qty-add-btn" data-cart-action="increase" data-key="${esc(key)}" aria-label="Thêm ${esc(p.name)} vào giỏ"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><use href="#ic-cart"/></svg><span>Thêm</span></button>
              <input class="qty-input" type="number" min="0" max="${MAX_QUANTITY}" step="1" inputmode="numeric" value="${quantity}" data-cart-action="quantity" data-key="${esc(key)}" aria-label="Số lượng ${esc(p.name)}">`}
       </div>
       <button type="button" class="qty-step qty-plus" data-cart-action="increase" data-key="${esc(key)}" aria-label="Tăng số lượng ${esc(p.name)}" ${quantity===MAX_QUANTITY||out?'disabled':''}>+</button>
@@ -345,7 +382,7 @@ function renderCart(refreshItems=true){
     <section class="cart-group"><h3>${esc(brand)}</h3>${items.map(row=>`
       <article class="cart-item" data-row-key="${esc(row.key)}">
         <input class="item-check" type="checkbox" data-cart-action="select" data-key="${esc(row.key)}" aria-label="Chọn ${esc(row.product.name)}" ${row.selected&&row.product.availability!=='out_of_stock'?'checked':''} ${row.product.availability==='out_of_stock'?'disabled':''}>
-        <div class="cart-image">${productImage(row.product)}</div>
+        <div class="cart-image">${productImage(row.product,false,true)}</div>
         <div class="cart-item-info"><h4>${esc(row.product.name)}</h4>
           <div class="cart-item-price" data-price-key="${esc(row.key)}" data-price-compact="true">${priceSlotMarkup(row.product,true)}</div>
           ${row.product.availability==='out_of_stock'?'<span class="stock-badge">Hết hàng</span>':''}
@@ -385,6 +422,7 @@ function visibleProducts(){
   return visibleProductsCache;
 }
 function categoryCounts(){
+  if(categoryCountsCache) return categoryCountsCache;
   const counts=new Map();
   let total=0;
   for(const p of visibleProducts()){
@@ -392,6 +430,7 @@ function categoryCounts(){
     if(p.category) counts.set(p.category,(counts.get(p.category)||0)+1);
   }
   counts.set('Tất cả',total);
+  categoryCountsCache=counts;
   return counts;
 }
 function rebuildCategories(){
@@ -444,51 +483,76 @@ function renderMegaMenu(){
 function renderMegaPreview(cat){
   const preview=document.getElementById('megaCategoryPreview');
   if(!preview) return;
-  const subset=visibleProducts().filter(p=>cat==='Tất cả'||p.category===cat);
-  const groupCountMap=new Map();
-  const brandCountMap=new Map();
-  for(const p of subset){
-    const g=GROUPS.groupFor(p);
-    if(g && g.id!=='unassigned') groupCountMap.set(g.id,{label:g.label,count:(groupCountMap.get(g.id)?.count||0)+1});
-    if(p.brand) brandCountMap.set(p.brand,(brandCountMap.get(p.brand)||0)+1);
+  let html=megaPreviewCache.get(cat);
+  if(html===undefined){
+    const subset=visibleProducts().filter(p=>cat==='Tất cả'||p.category===cat);
+    const groupCountMap=new Map();
+    const brandCountMap=new Map();
+    for(const p of subset){
+      const g=GROUPS.groupFor(p);
+      if(g && g.id!=='unassigned') groupCountMap.set(g.id,{label:g.label,count:(groupCountMap.get(g.id)?.count||0)+1});
+      if(p.brand) brandCountMap.set(p.brand,(brandCountMap.get(p.brand)||0)+1);
+    }
+    const topGroups=[...groupCountMap.entries()].sort((a,b)=>b[1].count-a[1].count).slice(0,12);
+    const topBrands=[...brandCountMap.entries()].sort((a,b)=>b[1]-a[1]).slice(0,10);
+    const title=cat==='Tất cả'?'Khám phá toàn bộ danh mục An Tín Pharma':cat;
+    html=`
+      <div class="mega-preview-head">
+        <div><h3>${esc(title)}</h3><small style="color:var(--ink-500)">${subset.length} sản phẩm đang hiển thị</small></div>
+        <button type="button" data-cat="${esc(cat)}">Xem tất cả →</button>
+      </div>
+      ${topGroups.length?`<div class="mega-preview-section"><h4>Nhóm công dụng nổi bật</h4><div class="mega-tag-grid">${topGroups.map(([id,info])=>`<button type="button" class="mega-tag" data-mega-pick-group="${esc(id)}" data-mega-parent-cat="${esc(cat)}">${esc(info.label)} (${info.count})</button>`).join('')}</div></div>`:''}
+      ${topBrands.length?`<div class="mega-preview-section"><h4>Hãng sản xuất tiêu biểu</h4><div class="mega-tag-grid">${topBrands.map(([brand,count])=>`<button type="button" class="mega-tag" data-mega-pick-brand="${esc(brand)}" data-mega-parent-cat="${esc(cat)}">${esc(brand)} (${count})</button>`).join('')}</div></div>`:''}
+    `;
+    megaPreviewCache.set(cat,html);
   }
-  const topGroups=[...groupCountMap.entries()].sort((a,b)=>b[1].count-a[1].count).slice(0,12);
-  const topBrands=[...brandCountMap.entries()].sort((a,b)=>b[1]-a[1]).slice(0,10);
-  const title=cat==='Tất cả'?'Khám phá toàn bộ danh mục An Tín Pharma':cat;
-  preview.innerHTML=`
-    <div class="mega-preview-head">
-      <div><h3>${esc(title)}</h3><small style="color:var(--ink-500)">${subset.length} sản phẩm đang hiển thị</small></div>
-      <button type="button" data-cat="${esc(cat)}">Xem tất cả →</button>
-    </div>
-    ${topGroups.length?`<div class="mega-preview-section"><h4>Nhóm công dụng nổi bật</h4><div class="mega-tag-grid">${topGroups.map(([id,info])=>`<button type="button" class="mega-tag" data-mega-pick-group="${esc(id)}" data-mega-parent-cat="${esc(cat)}">${esc(info.label)} (${info.count})</button>`).join('')}</div></div>`:''}
-    ${topBrands.length?`<div class="mega-preview-section"><h4>Hãng sản xuất tiêu biểu</h4><div class="mega-tag-grid">${topBrands.map(([brand,count])=>`<button type="button" class="mega-tag" data-mega-pick-brand="${esc(brand)}" data-mega-parent-cat="${esc(cat)}">${esc(brand)} (${count})</button>`).join('')}</div></div>`:''}
-  `;
+  preview.innerHTML=html;
 }
 
 function renderSidebarBrands(){
   const container=document.getElementById('sidebarBrands');
   const moreBtn=document.getElementById('toggleMoreBrands');
   if(!container) return;
-  const counts=new Map();
-  const base=visibleProducts().filter(p=>activeCategory==='Tất cả'||p.category===activeCategory);
-  for(const p of base){
-    if(p.brand) counts.set(p.brand,(counts.get(p.brand)||0)+1);
+  const baseKey=`${catalogVersion}|${activeCategory}`;
+  if(sidebarBrandsBaseKey!==baseKey){
+    const counts=new Map();
+    let total=0;
+    for(const p of visibleProducts()){
+      if(activeCategory!=='Tất cả' && p.category!==activeCategory) continue;
+      total++;
+      if(p.brand) counts.set(p.brand,(counts.get(p.brand)||0)+1);
+    }
+    sidebarBrandsBaseList=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'vi'));
+    sidebarBrandsBaseCount=total;
+    sidebarBrandsBaseKey=baseKey;
   }
-  let list=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'vi'));
   const needle=stripAccents(brandSearchQuery.trim()).toLowerCase();
+  const renderKey=`${baseKey}|${needle}|${showAllBrands}`;
+  const selectedInVisible=activeBrand==='all' || Boolean(container.querySelector(`[data-brand="${CSS.escape(activeBrand)}"]`));
+  if(sidebarBrandsKey===renderKey && selectedInVisible){
+    container.querySelectorAll('[data-brand]').forEach(btn=>{
+      const on=btn.dataset.brand===activeBrand;
+      btn.classList.toggle('active',on);
+      btn.setAttribute('aria-checked',String(on));
+    });
+    return;
+  }
+  let list=sidebarBrandsBaseList;
   if(needle) list=list.filter(([brand])=>stripAccents(brand).toLowerCase().includes(needle));
   const limit=(showAllBrands||needle)?list.length:8;
   const visibleList=list.slice(0,limit);
-  if(activeBrand!=='all' && !visibleList.some(([b])=>b===activeBrand) && counts.has(activeBrand)){
-    visibleList.unshift([activeBrand,counts.get(activeBrand)]);
+  if(activeBrand!=='all' && !visibleList.some(([b])=>b===activeBrand)){
+    const found=sidebarBrandsBaseList.find(([b])=>b===activeBrand);
+    if(found) visibleList.unshift(found);
   }
-  const allBtn=`<button type="button" class="sidebar-radio-btn ${activeBrand==='all'?'active':''}" role="radio" aria-checked="${activeBrand==='all'}" data-brand="all"><span class="radio-dot" aria-hidden="true"></span><span class="radio-label">Tất cả thương hiệu</span><span class="radio-count">${base.length}</span></button>`;
+  const allBtn=`<button type="button" class="sidebar-radio-btn ${activeBrand==='all'?'active':''}" role="radio" aria-checked="${activeBrand==='all'}" data-brand="all"><span class="radio-dot" aria-hidden="true"></span><span class="radio-label">Tất cả thương hiệu</span><span class="radio-count">${sidebarBrandsBaseCount}</span></button>`;
   container.innerHTML=allBtn+visibleList.map(([brand,count])=>`
     <button type="button" class="sidebar-radio-btn ${activeBrand===brand?'active':''}" role="radio" aria-checked="${activeBrand===brand}" data-brand="${esc(brand)}">
       <span class="radio-dot" aria-hidden="true"></span>
       <span class="radio-label" title="${esc(brand)}">${esc(brand)}</span>
       <span class="radio-count">${count}</span>
     </button>`).join('');
+  sidebarBrandsKey=renderKey;
   const remaining=list.length-limit;
   if(moreBtn){
     if(!needle && list.length>8){
@@ -500,7 +564,14 @@ function renderSidebarBrands(){
   }
 }
 
-function renderGroups(){
+function isFacetUiOpen(){
+  return openFilterToggle?.id==='groupToggle'
+    || openFilterToggle?.id==='departmentToggle'
+    || Boolean(document.getElementById('groupPanel')?.open)
+    || Boolean(document.getElementById('departmentPanel')?.open);
+}
+function ensureGroupsRendered(){
+  if(groupsRenderedVersion===catalogVersion) return;
   const activeGroupIds=new Set();
   for(const p of visibleProducts()){
     const g=GROUPS.groupFor(p);
@@ -513,11 +584,22 @@ function renderGroups(){
     return `<details class="group-section" data-section="${section.id}" ${section.id==='medicines'?'open':''}><summary><span>${esc(section.label)}</span><span class="group-count" data-group-count="${section.id}"></span></summary><div>${button(section.id,'Tất cả '+section.label.toLocaleLowerCase('vi'))}${children.map(group=>button(group.id,group.label)).join('')}</div></details>`;
   }).join('')+button('unassigned','Chưa phân nhóm');
   document.querySelectorAll('[data-group-options]').forEach(element=>element.innerHTML=markup);
+  groupsRenderedVersion=catalogVersion;
 }
-function renderDepartments(){
+function ensureDepartmentsRendered(){
+  if(departmentsRenderedVersion===catalogVersion) return;
   const options=[{id:'all',label:'Tất cả khoa'},...DEPARTMENTS.definitions];
   const markup=options.map(department=>`<button type="button" class="group-button" data-department="${esc(department.id)}" aria-pressed="false"><span>${esc(department.label)}</span><span class="group-count" data-department-count="${esc(department.id)}">0</span></button>`).join('');
   document.querySelectorAll('[data-department-options]').forEach(element=>element.innerHTML=markup);
+  departmentsRenderedVersion=catalogVersion;
+}
+function renderGroups(){
+  groupsRenderedVersion=-1;
+  if(isFacetUiOpen()) ensureGroupsRendered();
+}
+function renderDepartments(){
+  departmentsRenderedVersion=-1;
+  if(isFacetUiOpen()) ensureDepartmentsRendered();
 }
 function countActiveFilters(){
   let n=0;
@@ -565,6 +647,15 @@ function warehouseStatusMarkup(p,detailed=false){
 function renderSidebarWarehouses(){
   const container=document.getElementById('sidebarWarehouses');
   if(!container) return;
+  const key=`${catalogVersion}|${activeCategory}`;
+  if(sidebarWarehousesKey===key){
+    container.querySelectorAll('[data-warehouse]').forEach(btn=>{
+      const on=btn.dataset.warehouse===activeWarehouse;
+      btn.classList.toggle('active',on);
+      btn.setAttribute('aria-checked',String(on));
+    });
+    return;
+  }
   let total=0,dn=0,bd=0,both=0;
   for(const p of visibleProducts()){
     if(activeCategory!=='Tất cả' && p.category!==activeCategory) continue;
@@ -587,6 +678,7 @@ function renderSidebarWarehouses(){
       <span class="radio-label">${esc(label)}</span>
       <span class="radio-count">${count}</span>
     </button>`).join('');
+  sidebarWarehousesKey=key;
 }
 function brandMonogram(name=''){
   const parts=String(name).trim().split(/[\s-]+/).filter(Boolean);
@@ -682,7 +774,7 @@ function renderBrandAds(){
     const actionAttrs=`data-ad-type="${esc(b.linkType||'brand')}" data-ad-val="${esc(b.linkValue||b.brand||'')}"`;
     if(hasImg){
       return `<article class="ad-slide has-image ${hasCopy?'':'image-only'} theme-${theme}" aria-label="Banner ${idx+1}">
-        <img class="ad-slide-bg" src="${esc(b.image)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}">
+        <img class="ad-slide-bg" src="${esc(b.image)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}" decoding="async" fetchpriority="${idx===0?'high':'low'}">
         <div class="ad-slide-content">
           ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
           ${b.title?`<h2 class="ad-slide-title">${esc(b.title)}</h2>`:''}
@@ -715,6 +807,12 @@ function renderBrandAds(){
 function renderFeaturedBrandsRail(){
   const rail=document.getElementById('featuredBrandsRail');
   if(!rail) return;
+  if(featuredBrandsRenderedVersion===catalogVersion){
+    rail.querySelectorAll('.brand-rail-pill').forEach(btn=>{
+      btn.classList.toggle('active',btn.dataset.brand===activeBrand);
+    });
+    return;
+  }
   const counts=new Map();
   for(const p of visibleProducts()){
     if(p.brand) counts.set(p.brand,(counts.get(p.brand)||0)+1);
@@ -726,6 +824,7 @@ function renderFeaturedBrandsRail(){
       <span>${esc(brand)}</span>
       <span class="brand-rail-cnt">${count}</span>
     </button>`).join('');
+  featuredBrandsRenderedVersion=catalogVersion;
 }
 function updatePageHeading(resultCount){
   const heading=document.getElementById('catalogHeading');
@@ -753,8 +852,11 @@ function updatePageHeading(resultCount){
   const summary=document.getElementById('toolbarSummary');
   if(summary) summary.innerHTML=`<strong>${resultCount.toLocaleString('vi-VN')}</strong> sản phẩm đang hiển thị`;
 }
-function refreshGroupFilters(candidates,resultCount){
-  const {groupCounts,departmentCounts}=DEPARTMENTS.facetCounts(candidates,activeGroup,activeDepartment);
+function syncFacetCounts(force=false){
+  if(!force && (!facetsDirty || !isFacetUiOpen())) return;
+  ensureGroupsRendered();
+  ensureDepartmentsRendered();
+  const {groupCounts,departmentCounts}=DEPARTMENTS.facetCounts(lastCandidates,activeGroup,activeDepartment);
   document.querySelectorAll('[data-group-count]').forEach(el=>el.textContent=groupCounts[el.dataset.groupCount]||0);
   document.querySelectorAll('[data-group]').forEach(button=>{
     const selected=button.dataset.group===activeGroup;
@@ -771,6 +873,12 @@ function refreshGroupFilters(candidates,resultCount){
     button.classList.toggle('active',selected);
     button.setAttribute('aria-pressed',String(selected));
   });
+  facetsDirty=false;
+}
+function refreshGroupFilters(candidates,resultCount){
+  lastCandidates=candidates;
+  facetsDirty=true;
+  if(isFacetUiOpen()) syncFacetCounts(true);
   const query=document.getElementById('searchInput').value.trim();
   const whLabels={dn:'Kho Đà Nẵng',bd:'Kho BD (Miền Nam)',both:'Có hàng cả 2 kho'};
   const labels=[
@@ -971,7 +1079,7 @@ function renderSearchSuggest(){
     const resolved=resolvedPriceText(p);
     const priceLabel=resolved!==null?esc(resolved):'🔒 Đăng nhập để xem giá';
     return `<button type="button" class="suggest-item" role="option" data-open-detail="${esc(key)}">
-      <span class="suggest-thumb">${productImage(p)}</span>
+      <span class="suggest-thumb">${productImage(p,false,true)}</span>
       <span class="suggest-info">
         <span class="suggest-title">${esc(p.name)}</span>
         <span class="suggest-sub"><span>${priceLabel}</span>${p.brand?`<span class="suggest-brand">· ${esc(p.brand)}</span>`:''}</span>
@@ -1028,14 +1136,16 @@ function appendProducts(){
     const out=p.availability==='out_of_stock';
     const isSaved=savedKeys.has(key);
     const groupLabel=GROUPS.groupFor(p).label;
+    const pos=renderedProductCount+index;
+    const imgPriority=pos<2?'high':pos<eagerCount?'eager':false;
     return `<article class="card ${cart.has(key)?'in-cart':''}">
       <div class="product-img">
         <button type="button" class="product-img-trigger" data-open-detail="${esc(key)}" aria-label="Xem chi tiết ${esc(p.name)}">
-          ${productImage(p,renderedProductCount+index<eagerCount)}
+          ${productImage(p,imgPriority)}
         </button>
         ${out?'<span class="stock-badge">Hết hàng</span>':''}
         <button type="button" class="wishlist-btn" data-wishlist-key="${esc(key)}" aria-pressed="${isSaved}" aria-label="Lưu ${esc(p.name)}" title="${isSaved?'Bỏ khỏi danh sách đã lưu':'Lưu sản phẩm'}">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><use href="#ic-heart"/></svg>
         </button>
       </div>
       <div class="card-body">
@@ -1049,7 +1159,7 @@ function appendProducts(){
         <div class="price-slot" data-price-key="${esc(key)}">${priceSlotMarkup(p)}</div>
         ${warehouseStatusMarkup(p,false)}
         <div class="brand-row">
-          ${p.brand?`<button type="button" class="brand-link" data-brand="${esc(p.brand)}" title="Lọc hãng ${esc(p.brand)}"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg><span>${esc(p.brand)}</span></button>`:'<span></span>'}
+          ${p.brand?`<button type="button" class="brand-link" data-brand="${esc(p.brand)}" title="Lọc hãng ${esc(p.brand)}"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#ic-pill"/></svg><span>${esc(p.brand)}</span></button>`:'<span></span>'}
           <button type="button" class="detail-mini-btn" data-open-detail="${esc(key)}">Chi tiết</button>
         </div>
       </div>
@@ -1076,7 +1186,7 @@ function openProductDetail(key){
   body.innerHTML=`
     <div class="pdp-grid">
       <div class="pdp-media" id="pdpMedia" title="Bấm để phóng to / thu nhỏ ảnh">
-        ${fullImg?`<img src="${esc(fullImg)}" alt="${esc(p.name)}">`:'<span class="image-placeholder">Ảnh sản phẩm đang cập nhật</span>'}
+        ${fullImg?`<img src="${esc(fullImg)}" alt="${esc(p.name)}" decoding="async">`:'<span class="image-placeholder">Ảnh sản phẩm đang cập nhật</span>'}
         ${out?'<span class="stock-badge" style="position:absolute;left:12px;top:12px">Hết hàng</span>':''}
         ${fullImg?'<span class="pdp-zoom-hint">Bấm ảnh để phóng to</span>':''}
       </div>
@@ -1232,6 +1342,24 @@ function applyCatalogOverlay(baseList,overlayItems){
   custom.sort((a,b)=>(overlayItems[b.productId]?.updatedAt||'').localeCompare(overlayItems[a.productId]?.updatedAt||''));
   return [...custom,...merged];
 }
+function readCachedOverlay(){
+  try{
+    const raw=sessionStorage.getItem(OVERLAY_CACHE_KEY);
+    if(!raw) return null;
+    const parsed=JSON.parse(raw);
+    if(!parsed || typeof parsed!=='object' || Date.now()-Number(parsed.ts||0)>OVERLAY_CACHE_MAX_AGE) return null;
+    return parsed;
+  }catch{return null;}
+}
+function writeCachedOverlay(data){
+  try{
+    sessionStorage.setItem(OVERLAY_CACHE_KEY,JSON.stringify({
+      ts:Date.now(),
+      banners:Array.isArray(data.banners)?data.banners:[],
+      items:data.items && typeof data.items==='object'?data.items:{},
+    }));
+  }catch{}
+}
 async function loadCatalogOverlay(){
   if(!CONFIG.ORDER_API_URL) return;
   const url=new URL('/catalog/overlay',CONFIG.ORDER_API_URL).href;
@@ -1244,6 +1372,7 @@ async function loadCatalogOverlay(){
       }
       const data=await res.json();
       if(data?.ok!==true) return;
+      writeCachedOverlay(data);
       let bannersChanged=false;
       if(Array.isArray(data.banners)){
         const nextBannersKey=JSON.stringify(data.banners);
@@ -1274,7 +1403,22 @@ async function loadCatalogOverlay(){
   }
 }
 async function loadProducts(){
-  setProducts(Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[]);
+  const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
+  const cachedOverlay=readCachedOverlay();
+  if(cachedOverlay){
+    if(Array.isArray(cachedOverlay.banners) && cachedOverlay.banners.length){
+      customBanners=cachedOverlay.banners;
+      lastOverlayBannersKey=JSON.stringify(cachedOverlay.banners);
+    }
+    if(cachedOverlay.items && typeof cachedOverlay.items==='object' && Object.keys(cachedOverlay.items).length){
+      lastOverlayItemsKey=JSON.stringify(cachedOverlay.items);
+      setProducts(applyCatalogOverlay(base,cachedOverlay.items));
+    }else{
+      setProducts(base);
+    }
+  }else{
+    setProducts(base);
+  }
   savedKeys=restoreSaved();
   rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
   renderBrandAds();
@@ -1302,6 +1446,8 @@ function openFilterMenu(toggle){
   if(toggle.id==='categoryMegaToggle'){
     megaActiveCategory=activeCategory;
     renderMegaMenu();
+  }else if(toggle.id==='groupToggle' || toggle.id==='departmentToggle'){
+    syncFacetCounts(true);
   }
   updateHeaderHeight();
   document.getElementById('filterBackdrop').hidden=false;
@@ -1382,9 +1528,17 @@ document.getElementById('megaCategoryList').addEventListener('mouseover',event=>
   const btn=event.target.closest('[data-mega-cat]');
   if(btn && btn.dataset.megaCat!==megaActiveCategory){
     megaActiveCategory=btn.dataset.megaCat;
-    renderMegaMenu();
+    document.querySelectorAll('#megaCategoryList .mega-cat-btn').forEach(el=>{
+      el.classList.toggle('is-active',el.dataset.megaCat===megaActiveCategory);
+    });
+    renderMegaPreview(megaActiveCategory);
   }
 });
+for(const panelId of ['groupPanel','departmentPanel']){
+  document.getElementById(panelId)?.addEventListener('toggle',event=>{
+    if(event.currentTarget.open) syncFacetCounts(true);
+  });
+}
 document.getElementById('megaCategoryList').addEventListener('click',event=>{
   const btn=event.target.closest('[data-mega-cat]');
   if(btn) selectCategory(btn.dataset.megaCat);
@@ -1485,7 +1639,12 @@ function revealSearchResults(){
 
 document.getElementById('searchInput').addEventListener('input',event=>{
   if(event.isComposing)return;
-  renderSearchSuggest();
+  const q=event.target.value.trim();
+  const clearBtn=document.getElementById('searchClear');
+  if(clearBtn) clearBtn.hidden=!q;
+  clearTimeout(suggestDebounceTimer);
+  if(q.length<2) hideSearchSuggest();
+  else suggestDebounceTimer=setTimeout(renderSearchSuggest,70);
   clearTimeout(searchDebounceTimer);
   searchDebounceTimer=setTimeout(renderProducts,120);
 });
@@ -1493,11 +1652,13 @@ document.getElementById('searchInput').addEventListener('focus',()=>{
   if(document.getElementById('searchInput').value.trim().length>=2) renderSearchSuggest();
 });
 document.getElementById('searchInput').addEventListener('compositionend',()=>{
+  clearTimeout(suggestDebounceTimer);
   clearTimeout(searchDebounceTimer);
   renderSearchSuggest();
   renderProducts();
 });
 document.getElementById('searchClear').addEventListener('click',()=>{
+  clearTimeout(suggestDebounceTimer);
   clearTimeout(searchDebounceTimer);
   document.getElementById('searchInput').value='';
   document.getElementById('searchClear').hidden=true;
@@ -1507,6 +1668,7 @@ document.getElementById('searchClear').addEventListener('click',()=>{
 });
 document.getElementById('searchForm').addEventListener('submit',event=>{
   event.preventDefault();
+  clearTimeout(suggestDebounceTimer);
   clearTimeout(searchDebounceTimer);
   hideSearchSuggest();
   renderProducts();
@@ -1537,6 +1699,7 @@ document.getElementById('adCarousel')?.addEventListener('mouseenter',stopAdAutop
 document.getElementById('adCarousel')?.addEventListener('mouseleave',startAdAutoplay);
 document.getElementById('adCarousel')?.addEventListener('focusin',stopAdAutoplay);
 document.getElementById('adCarousel')?.addEventListener('focusout',startAdAutoplay);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAdAutoplay();else startAdAutoplay();});
 
 /* Unified Delegated Click Handling */
 document.addEventListener('click',event=>{
@@ -1685,10 +1848,12 @@ window.addEventListener('antin-account-changed',event=>{
   resetOrderFeedback();
   if(PRIVATE_PRICES){
     if(nextId){
-      if(switched || (!privatePrices && priceState!=='loading')) void loadPrivatePrices();
+      const curAuth=window.AntinAccount?.headers?.().Authorization||'';
+      const samePriceAuth=Boolean(curAuth) && curAuth===privatePricesToken && (priceState==='ready' || priceState==='loading');
+      if(!samePriceAuth && (switched || (!privatePrices && priceState!=='loading'))) void loadPrivatePrices();
       else syncPriceSlots();
     }else{
-      priceRequestSeq++;privatePrices=null;priceState='locked';syncPriceSlots();
+      priceRequestSeq++;privatePrices=null;privatePricesToken='';priceState='locked';syncPriceSlots();
     }
   }else{
     renderCart();
@@ -1721,9 +1886,16 @@ loadProducts().then(()=>{
   renderProducts(); renderCart();
   syncMobileNavAuth();
   void loadCatalogOverlay();
+  // Kick off private price fetch in parallel with session restore when a stored token exists.
+  if(PRIVATE_PRICES && window.AntinAccount?.hasToken?.() && !privatePrices && priceState!=='loading'){
+    void loadPrivatePrices();
+  }
   window.AntinAccount?.ready.then(()=>{
     syncMobileNavAuth();
-    if(PRIVATE_PRICES && isSignedIn() && !privatePrices && priceState!=='loading') void loadPrivatePrices();
+    if(PRIVATE_PRICES && isSignedIn()){
+      if(priceState==='ready' && privatePrices) syncPriceSlots();
+      else if(priceState!=='loading') void loadPrivatePrices();
+    }
   });
 });
 
@@ -1766,4 +1938,5 @@ function initFooterContacts(){
   }
 }
 initFooterContacts();
-void showPriceSyncStatus();
+if(typeof requestIdleCallback==='function') requestIdleCallback(()=>void showPriceSyncStatus(),{timeout:2500});
+else setTimeout(()=>void showPriceSyncStatus(),1200);

@@ -6,8 +6,10 @@ export {CustomerAccounts};
 const MAX_BODY = 16000;
 const MAX_PRICE_BODY = 256000;
 const MAX_SELLER_BODY = 600000;
-const SELLER_PATHS = ['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders'];
+const SELLER_PATHS = new Set(['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders']);
 const SELLER_MUTATION_PATHS = new Set(['/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/banners/save','/seller/sheet-sync/push']);
+const AUTH_PATHS = new Set(['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm']);
+const ALLOWED_POST_PATHS = new Set(['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...AUTH_PATHS,...SELLER_PATHS]);
 const DAY = 86400000;
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
@@ -92,7 +94,26 @@ export function readCatalogue(source){
 }
 
 const catalogueCache = new Map();
+const catalogueEtagCache = new WeakMap();
 const CATALOGUE_TTL_MS = 5 * 60000;
+
+async function getCatalogueEtag(products){
+  const hit = catalogueEtagCache.get(products);
+  if(hit) return hit;
+  const tag = (await hash(JSON.stringify(products))).slice(0, 24);
+  catalogueEtagCache.set(products, tag);
+  return tag;
+}
+
+function matchesIfNoneMatch(headerValue, etag){
+  if(!headerValue || !etag) return false;
+  const clean = tag => tag.trim().replace(/^W\//, '');
+  const target = clean(etag);
+  return headerValue.split(',').some(part => {
+    const trimmed = part.trim();
+    return trimmed === '*' || clean(trimmed) === target;
+  });
+}
 
 async function fetchCatalogue(url, {allowTtl = false, forceRefresh = false} = {}){
   // Retry only this read, before reserving a delivery. Never retry Zalo sends.
@@ -133,9 +154,15 @@ async function fetchCatalogue(url, {allowTtl = false, forceRefresh = false} = {}
 }
 
 export function buildMessages(order,products){
+  const visibleById=new Map();
+  for(const p of products){
+    if(p?.visible && p.productId!==undefined && p.productId!==null){
+      visibleById.set(String(p.productId),p);
+    }
+  }
   let total=0,unknown=0,quantity=0;
   const lines=order.items.map((item,index)=>{
-    const p=products.find(p=>p.visible && String(p.productId)===item.productId);
+    const p=visibleById.get(item.productId);
     if(!p || !p.name) throw new OrderError('Một sản phẩm không còn khả dụng. Vui lòng tải lại danh mục.',409);
     if(p.availability==='out_of_stock') throw new OrderError(`${singleLine(p.name).slice(0,150)} đã hết hàng. Vui lòng tải lại trang và bỏ sản phẩm này khỏi đơn, hoặc liên hệ Zalo để hỏi hàng.`,409);
     const price=priceVnd(p,item.quantity);
@@ -216,11 +243,26 @@ export default {
     const path=reqUrl.pathname;
     const workerOrigin=reqUrl.origin;
     const edgeCache=typeof caches!=='undefined'&&caches?.default?caches.default:null;
-    if(request.method==='GET' && (path==='/catalog/overlay' || path.startsWith('/media/'))){
+    const isHead=request.method==='HEAD';
+    if((request.method==='GET' || isHead) && (path==='/catalog/overlay' || path.startsWith('/media/'))){
+      const ifNoneMatch=request.headers.get('If-None-Match')||'';
       const cacheKey=edgeCache?new Request(workerOrigin+path,{method:'GET'}):null;
+      const respondPublic=res=>{
+        const etag=res.headers.get('ETag')||'';
+        if(res.ok && etag && matchesIfNoneMatch(ifNoneMatch,etag)){
+          const notModHeaders=new Headers({'Access-Control-Allow-Origin':'*',ETag:etag});
+          const cc=res.headers.get('Cache-Control');
+          if(cc) notModHeaders.set('Cache-Control',cc);
+          return new Response(null,{status:304,headers:notModHeaders});
+        }
+        if(isHead){
+          return new Response(null,{status:res.status,statusText:res.statusText,headers:res.headers});
+        }
+        return res;
+      };
       if(edgeCache && cacheKey){
         const cached=await edgeCache.match(cacheKey).catch(()=>null);
-        if(cached) return cached;
+        if(cached) return respondPublic(cached);
       }
       const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
       const internalPath=path==='/catalog/overlay'?`/catalog/overlay?origin=${encodeURIComponent(workerOrigin)}`:path;
@@ -228,7 +270,7 @@ export default {
       const headers=new Headers(publicRes.headers);
       headers.set('Access-Control-Allow-Origin','*');
       if(path==='/catalog/overlay' && publicRes.ok){
-        headers.set('Cache-Control','public, max-age=15, s-maxage=30, stale-while-revalidate=60');
+        headers.set('Cache-Control','public, max-age=15, s-maxage=60, stale-while-revalidate=300');
       }
       const out=new Response(publicRes.body,{status:publicRes.status,headers});
       if(edgeCache && cacheKey && out.ok){
@@ -236,7 +278,7 @@ export default {
         if(ctx?.waitUntil) ctx.waitUntil(putPromise);
         else await putPromise;
       }
-      return out;
+      return respondPublic(out);
     }
     const origin=request.headers.get('Origin');
     const admin=path.startsWith('/admin/');
@@ -254,12 +296,11 @@ export default {
       }else if(admin){
         if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }
-      const authPaths=['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm'];
-      if(!['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...authPaths,...SELLER_PATHS].includes(path)) throw new OrderError('Không tìm thấy.',404);
-      const bodyLimit=path==='/admin/prices'?MAX_PRICE_BODY:SELLER_PATHS.includes(path)?MAX_SELLER_BODY:MAX_BODY;
+      if(!ALLOWED_POST_PATHS.has(path)) throw new OrderError('Không tìm thấy.',404);
+      const bodyLimit=path==='/admin/prices'?MAX_PRICE_BODY:SELLER_PATHS.has(path)?MAX_SELLER_BODY:MAX_BODY;
       const body=await boundedJson(request,bodyLimit);
       const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader,'X-Worker-Origin':workerOrigin};
-      if(SELLER_PATHS.includes(path)){
+      if(SELLER_PATHS.has(path)){
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
         if(edgeCache && response.ok && SELLER_MUTATION_PATHS.has(path)){
@@ -288,7 +329,7 @@ export default {
             response=json({ok:true,message:okMessage});
           }
         }
-      }else if(authPaths.includes(path)){
+      }else if(AUTH_PATHS.has(path)){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         response=await accounts.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
       }else{
@@ -308,7 +349,13 @@ export default {
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
       }
-    }catch(error){response=json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);}
+    }catch(error){
+      const status=error instanceof OrderError?error.status:503;
+      if(status>=500){
+        console.error(JSON.stringify({event:'orders_worker_error',path,status,errorName:error?.name||'Error'}));
+      }
+      response=json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},status);
+    }
     if(admin) return response;
     const headers=new Headers(response.headers);
     for(const [key,value] of Object.entries(cors)) headers.set(key,value);
@@ -317,26 +364,58 @@ export default {
 };
 
 export class OrderReceiver {
-  constructor(state,env){this.state=state;this.env=env;this.inFlight=new Map();}
+  constructor(state,env){
+    this.state=state;
+    this.env=env;
+    this.inFlight=new Map();
+    this.pricesCache=null;
+    this.overlayCache=new Map();
+    this.alarmSet=false;
+  }
+  invalidateCaches(){
+    this.pricesCache=null;
+    this.overlayCache.clear();
+  }
+  async ensureAlarm(now=Date.now()){
+    if(this.alarmSet) return;
+    if(!await this.state.storage.getAlarm()) await this.state.storage.setAlarm(now+DAY);
+    this.alarmSet=true;
+  }
   async fetch(request){
     try{
       const url=new URL(request.url),path=url.pathname;
       if(request.method==='GET' && path==='/catalog/overlay'){
-        return await handlePublicOverlay(this.state.storage,url.searchParams.get('origin')||'');
+        const originParam=url.searchParams.get('origin')||'';
+        const cached=this.overlayCache.get(originParam);
+        if(cached){
+          return new Response(cached.body,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=15, s-maxage=60, stale-while-revalidate=300',ETag:cached.etag}});
+        }
+        const fresh=await handlePublicOverlay(this.state.storage,originParam);
+        if(fresh.ok){
+          const body=await fresh.text();
+          const etag=fresh.headers.get('ETag')||'';
+          if(this.overlayCache.size>=8) this.overlayCache.clear();
+          this.overlayCache.set(originParam,{body,etag});
+          return new Response(body,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':fresh.headers.get('Cache-Control')||'public, max-age=15, s-maxage=60, stale-while-revalidate=300',...(etag?{ETag:etag}:{})}});
+        }
+        return fresh;
       }
       if(request.method==='GET' && path.startsWith('/media/')){
         return await handlePublicMedia(this.state.storage,path.slice(7));
       }
       const body=await request.json();
       if(path.startsWith('/seller/')){
-        return await handleSellerAction({
+        const res=await handleSellerAction({
           path,body,
           authHeader:request.headers.get('Authorization')||'',
           clientKey:request.headers.get('X-Client-Key')||'unknown',
           storage:this.state.storage,state:this.state,env:this.env,
           fetchCatalogue,
+          getCatalogueEtag,
           workerOrigin:request.headers.get('X-Worker-Origin')||'',
         });
+        if(res.ok && SELLER_MUTATION_PATHS.has(path)) this.invalidateCaches();
+        return res;
       }
       if(path==='/orders/history') return json(await listHistory(this.state.storage,body));
       if(path==='/internal/reset-notify'){
@@ -349,6 +428,9 @@ export class OrderReceiver {
         return json({ok:true});
       }
       if(path==='/prices'){
+        if(this.pricesCache){
+          return new Response(this.pricesCache,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+        }
         const [record,sellerItems,sellerMeta]=await Promise.all([
           this.state.storage.get('prices:current'),
           typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
@@ -357,7 +439,9 @@ export class OrderReceiver {
         if(!record?.prices) throw new OrderError('Bảng giá đang được cập nhật. Vui lòng thử lại sau ít giây.',503);
         const prices=mergePricesWithSeller(record.prices,sellerItems);
         const updatedAt=sellerMeta?.updatedAt && sellerMeta.updatedAt>(record.updatedAt||'')?sellerMeta.updatedAt:record.updatedAt;
-        return json({ok:true,updatedAt,pricesSha256:record.pricesSha256,count:Object.keys(prices).length,prices});
+        const payload=JSON.stringify({ok:true,updatedAt,pricesSha256:record.pricesSha256,count:Object.keys(prices).length,prices});
+        this.pricesCache=payload;
+        return new Response(payload,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
       }
       if(path==='/admin/prices'){
         const prices=validatePriceMap(body);
@@ -375,6 +459,7 @@ export class OrderReceiver {
           if(bdStocks){
             await this.state.storage.put('stocks:current',{version:1,updatedAt,count:Object.keys(bdStocks).length,bdStocks});
           }
+          this.pricesCache=null;
           return {ok:true,count,pricesSha256,priceChanged,updatedAt,...(bdStocks?{bdStockCount:Object.keys(bdStocks).length}:{})};
         });
         return json(result);
@@ -423,22 +508,23 @@ export class OrderReceiver {
       finally{this.inFlight.delete(order.requestId);}
     }catch(error){return json({error:error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.status:503);}
   }
-  async reserve(order,clientKey,fingerprint){
-    const owner=await this.state.storage.get('owner');
+  async reserve(order,clientKey,fingerprint,rawProducts){
+    const [owner,previous,rate]=await Promise.all([
+      this.state.storage.get('owner'),
+      this.state.storage.get('order:'+order.requestId),
+      this.state.storage.get('rate:'+clientKey),
+    ]);
     if(!owner) throw new OrderError('Dịch vụ nhận đơn đang được thiết lập. Vui lòng liên hệ Zalo trực tiếp.',503);
     const key='order:'+order.requestId;
-    const previous=await this.state.storage.get(key);
     if(previous){
       if(previous.hash!==fingerprint) throw new OrderError('Mã yêu cầu đã dùng cho nội dung khác.',409);
       if(previous.status==='sent') return json({ok:true,requestId:order.requestId});
       return json({error:'Yêu cầu này chưa xác nhận gửi đủ. Vui lòng liên hệ Zalo và cung cấp mã yêu cầu để kiểm tra.',requestId:order.requestId,uncertain:true},409);
     }
     const rateKey='rate:'+clientKey,now=Date.now();
-    const rate=await this.state.storage.get(rateKey);
     if(rate && now-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
     await this.state.storage.put(rateKey,{time:rate && now-rate.time<60000?rate.time:now,count:rate && now-rate.time<60000?rate.count+1:1});
-    if(!await this.state.storage.getAlarm()) await this.state.storage.setAlarm(now+DAY);
-    const rawProducts=await fetchCatalogue(this.env.CATALOGUE_URL);
+    await this.ensureAlarm(now);
     const [priceStore,sellerItems]=await Promise.all([
       this.state.storage.get('prices:current'),
       typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
@@ -448,15 +534,40 @@ export class OrderReceiver {
     }
     const products=mergeCatalogueWithSeller(rawProducts,sellerItems,priceStore?.prices??null);
     const messages=buildMessages(order,products),history=historySnapshot(order,products,now);
-    await this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now});
-    if(history)await this.state.storage.put(history.key,history.record);
+    await Promise.all([
+      this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now}),
+      ...(history?[this.state.storage.put(history.key,history.record)]:[]),
+    ]);
     return {key,owner,messages,time:now,history};
   }
   async receive(order,clientKey,fingerprint){
-    // Only reserve under the 30-second lock. A long order must not reset the object
-    // while Zalo is accepting its messages. Never retry a delivery after uncertainty.
+    // Fast read-only pre-check & external catalogue fetch stay OUTSIDE blockConcurrencyWhile
+    // so external HTTP latency never blocks /prices, /catalog/overlay, or other requests.
+    try{
+      const [owner,previous,rate]=await Promise.all([
+        this.state.storage.get('owner'),
+        this.state.storage.get('order:'+order.requestId),
+        this.state.storage.get('rate:'+clientKey),
+      ]);
+      if(!owner) throw new OrderError('Dịch vụ nhận đơn đang được thiết lập. Vui lòng liên hệ Zalo trực tiếp.',503);
+      if(previous){
+        if(previous.hash!==fingerprint) throw new OrderError('Mã yêu cầu đã dùng cho nội dung khác.',409);
+        if(previous.status==='sent') return json({ok:true,requestId:order.requestId});
+        return json({error:'Yêu cầu này chưa xác nhận gửi đủ. Vui lòng liên hệ Zalo và cung cấp mã yêu cầu để kiểm tra.',requestId:order.requestId,uncertain:true},409);
+      }
+      if(rate && Date.now()-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
+    }catch(error){
+      return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
+    }
+    let rawProducts;
+    try{
+      rawProducts=await fetchCatalogue(this.env.CATALOGUE_URL);
+    }catch(error){
+      return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
+    }
+    // Only atomic local DO storage reservation runs under the short lock.
     const plan=await this.state.blockConcurrencyWhile(async()=>{
-      try{return await this.reserve(order,clientKey,fingerprint);}
+      try{return await this.reserve(order,clientKey,fingerprint,rawProducts);}
       catch(error){return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);}
     });
     if(plan instanceof Response) return plan;
@@ -466,8 +577,10 @@ export class OrderReceiver {
         const result=await zalo(this.env,'sendMessage',{chat_id:owner,text});
         if(!result?.message_id) throw new Error('Missing receipt');
       }
-      if(history)await this.state.storage.put(history.key,{...history.record,status:'sent'});
-      await this.state.storage.put(key,{hash:fingerprint,status:'sent',time});
+      await Promise.all([
+        this.state.storage.put(key,{hash:fingerprint,status:'sent',time}),
+        ...(history?[this.state.storage.put(history.key,{...history.record,status:'sent'})]:[]),
+      ]);
       return json({ok:true,requestId:order.requestId});
     }catch{
       if(history)try{await this.state.storage.put(history.key,{...history.record,status:'uncertain'});}catch{}
@@ -477,19 +590,24 @@ export class OrderReceiver {
   async receiveFeedback(feedback,clientKey,fingerprint){
     const key='feedback:'+feedback.requestId;
     const plan=await this.state.blockConcurrencyWhile(async()=>{
-      const previous=await this.state.storage.get(key);
+      const [previous,owner,rate]=await Promise.all([
+        this.state.storage.get(key),
+        this.state.storage.get('owner'),
+        this.state.storage.get('feedback-rate:'+clientKey),
+      ]);
       if(previous){
         if(previous.hash!==fingerprint)throw new ServiceError('Mã góp ý đã được dùng cho nội dung khác.',409);
         return json(previous.status==='sent'?{ok:true,requestId:feedback.requestId}:{error:'Chưa xác nhận góp ý đã gửi. Vui lòng liên hệ Zalo và cung cấp mã góp ý.',uncertain:true,requestId:feedback.requestId},previous.status==='sent'?200:409);
       }
-      const owner=await this.state.storage.get('owner');
       if(!owner)throw new ServiceError('Kênh nhận góp ý chưa sẵn sàng.',503);
-      const now=Date.now(),rateKey='feedback-rate:'+clientKey,rate=await this.state.storage.get(rateKey);
+      const now=Date.now(),rateKey='feedback-rate:'+clientKey;
       const fresh=rate&&now-rate.time<DAY;
       if(fresh&&(rate.count>=10||now-rate.last<30000))throw new ServiceError('Bạn đã gửi góp ý gần đây. Vui lòng chờ trước khi gửi thêm.',429);
-      await this.state.storage.put(rateKey,{time:fresh?rate.time:now,last:now,count:fresh?rate.count+1:1});
-      await this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now});
-      if(!await this.state.storage.getAlarm())await this.state.storage.setAlarm(now+DAY);
+      await Promise.all([
+        this.state.storage.put(rateKey,{time:fresh?rate.time:now,last:now,count:fresh?rate.count+1:1}),
+        this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now}),
+      ]);
+      await this.ensureAlarm(now);
       return {owner,time:now};
     });
     if(plan instanceof Response)return plan;
@@ -502,6 +620,7 @@ export class OrderReceiver {
   }
   async alarm(){
     const now=Date.now();
+    this.alarmSet=false;
     // Receipts contain only a hash/status, never customer names, phone numbers or order contents.
     for(const prefix of ['order:','rate:','feedback:','feedback-rate:','seller-session:','seller-rate:']){
       let startAfter;
@@ -513,5 +632,6 @@ export class OrderReceiver {
       }while(startAfter);
     }
     await this.state.storage.setAlarm(now+DAY);
+    this.alarmSet=true;
   }
 }
