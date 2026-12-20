@@ -163,6 +163,78 @@ function decodeBase64Bytes(input) {
 
 const VALID_AVAILABILITY = new Set(['in_stock', 'out_of_stock', 'unknown']);
 const VALID_DEPT = /^[a-z0-9_-]{1,40}$/;
+const VALID_BANNER_THEMES = new Set(['teal', 'navy', 'emerald', 'amber', 'rose']);
+const VALID_BANNER_LINKS = new Set(['brand', 'category', 'url', 'zalo']);
+const MAX_BANNERS = 12;
+
+function sanitizeHttpsLink(raw) {
+  const value = cleanLine(raw, 500);
+  if (!value) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('bad');
+    return parsed.href;
+  } catch {
+    throw new SellerError('Đường dẫn đích quảng cáo phải bắt đầu bằng https:// hợp lệ.');
+  }
+}
+
+export function validateBanners(rawList) {
+  if (!Array.isArray(rawList)) throw new SellerError('Danh sách banner quảng cáo không hợp lệ.');
+  if (rawList.length > MAX_BANNERS) {
+    throw new SellerError(`Tối đa ${MAX_BANNERS} banner quảng cáo.`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new SellerError('Thông tin banner quảng cáo không hợp lệ.');
+    }
+    let id = cleanLine(raw.id, 50);
+    if (!id || !/^[A-Za-z0-9_-]{1,50}$/.test(id) || seen.has(id)) {
+      id = 'bn-' + randomHex(5);
+    }
+    seen.add(id);
+    const active = raw.active !== false;
+    const badge = cleanLine(raw.badge, 40);
+    const brand = cleanLine(raw.brand, 100);
+    const title = cleanLine(raw.title, 140);
+    const subtitle = cleanLine(raw.subtitle, 240);
+    const ctaText = cleanLine(raw.ctaText, 50) || 'Xem sản phẩm';
+    const image = raw.image ? sanitizeImageUrl(raw.image) : '';
+    if (!title && !image) {
+      throw new SellerError('Mỗi banner cần có tiêu đề hoặc hình ảnh banner.');
+    }
+    const linkType = VALID_BANNER_LINKS.has(raw.linkType) ? raw.linkType : 'brand';
+    const linkValue = linkType === 'url'
+      ? sanitizeHttpsLink(raw.linkValue)
+      : linkType === 'zalo'
+        ? ''
+        : cleanLine(raw.linkValue || brand, 140);
+    if (linkType === 'url' && !linkValue) {
+      throw new SellerError('Vui lòng nhập đường dẫn HTTPS cho banner.');
+    }
+    const theme = VALID_BANNER_THEMES.has(raw.theme) ? raw.theme : 'teal';
+    out.push({id, active, badge, brand, title, subtitle, ctaText, linkType, linkValue, theme, image});
+  }
+  return out;
+}
+
+function toPublicBanner(banner, workerOrigin = '') {
+  const resolveImg = url => url && url.startsWith('/media/') && workerOrigin ? `${workerOrigin}${url}` : url;
+  return {
+    id: banner.id,
+    badge: banner.badge || '',
+    brand: banner.brand || '',
+    title: banner.title || '',
+    subtitle: banner.subtitle || '',
+    ctaText: banner.ctaText || 'Xem sản phẩm',
+    linkType: banner.linkType || 'brand',
+    linkValue: banner.linkValue || '',
+    theme: banner.theme || 'teal',
+    image: resolveImg(banner.image || ''),
+  };
+}
 
 export function validateSellerItem(body, existing = null) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -430,16 +502,27 @@ function validatePoolItem(raw) {
 }
 
 export async function handlePublicOverlay(storage, workerOrigin = '') {
-  const [meta, itemsMap] = await Promise.all([
+  const [meta, itemsMap, bannerRecord] = await Promise.all([
     storage.get('seller:meta'),
     getAllSellerItems(storage),
+    storage.get('seller:banners'),
   ]);
   const items = {};
   for (const [id, item] of Object.entries(itemsMap)) {
     items[id] = toPublicOverlayItem(item, workerOrigin);
   }
+  const banners = Array.isArray(bannerRecord?.banners)
+    ? bannerRecord.banners.filter(b => b && b.active !== false).map(b => toPublicBanner(b, workerOrigin))
+    : [];
   return Response.json(
-    {ok: true, version: meta?.version || 0, updatedAt: meta?.updatedAt || null, items},
+    {
+      ok: true,
+      version: meta?.version || 0,
+      updatedAt: meta?.updatedAt || null,
+      items,
+      banners,
+      bannersUpdatedAt: bannerRecord?.updatedAt || null,
+    },
     {status: 200, headers: {'Cache-Control': 'public, max-age=5, stale-while-revalidate=30'}}
   );
 }
@@ -546,13 +629,14 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   }
 
   if (path === '/seller/bootstrap') {
-    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta] = await Promise.all([
+    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord] = await Promise.all([
       storage.get('prices:current'),
       storage.get('stocks:current'),
       getAllSellerItems(storage),
       listPrefix(storage, 'seller:draft:'),
       listPrefix(storage, 'seller:pool:'),
       storage.get('seller:meta'),
+      storage.get('seller:banners'),
     ]);
     let baseProducts = null;
     let catalogueError = null;
@@ -577,9 +661,21 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       overrides: itemsMap,
       drafts,
       poolCount: poolEntries.length,
+      banners: Array.isArray(bannerRecord?.banners) ? bannerRecord.banners : [],
+      bannersUpdatedAt: bannerRecord?.updatedAt || null,
       baseProducts,
       catalogueError,
     });
+  }
+
+  if (path === '/seller/banners/save') {
+    const banners = validateBanners(body?.banners ?? []);
+    const updatedAt = new Date().toISOString();
+    const meta = await state.blockConcurrencyWhile(async () => {
+      await storage.put('seller:banners', {version: 1, updatedAt, banners});
+      return bumpOverlayMeta(storage);
+    });
+    return json({ok: true, banners, bannersUpdatedAt: updatedAt, overlayVersion: meta.version, overlayUpdatedAt: meta.updatedAt});
   }
 
   if (path === '/seller/product/save') {

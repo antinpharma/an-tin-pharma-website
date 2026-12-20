@@ -395,7 +395,7 @@ export function normalizeImportRows(rows = [], mapping = {}, options = {}) {
 }
 
 export function exportProductsToCsv(products = []) {
-  const headers = ['product_id', 'product_name', 'brand', 'product_category', 'spec', 'price', 'ton_misa', 'ton_bd_mien_nam', 'tong_ton', 'quy_tac_ton_10', 'status', 'source', 'active', 'indication', 'image_url'];
+  const headers = ['product_id', 'product_name', 'brand', 'product_category', 'spec', 'price', 'ton_misa', 'ton_kho_da_nang', 'ton_kho_bd', 'tong_ton', 'quy_tac_ton_10', 'status', 'source', 'active', 'indication', 'image_url'];
   const escapeCell = value => {
     const str = String(value ?? '');
     if (/[",\r\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
@@ -405,12 +405,13 @@ export function exportProductsToCsv(products = []) {
   for (const p of products) {
     const status = !p.visible ? 'Ngưng bán' : p.availability === 'out_of_stock' ? 'Tạm hết hàng' : 'Đang bán';
     const misa = Number.isFinite(p.misaStock) ? p.misaStock : '';
+    const daNang = Number.isFinite(p.daNangStock) ? p.daNangStock : '';
     const bd = Number.isFinite(p.bdStock) ? p.bdStock : '';
     const total = Number.isFinite(p.totalStock) ? p.totalStock : '';
-    const ruleStatus = Number.isFinite(p.totalStock) ? (p.totalStock < 10 ? 'Hết hàng (<10)' : `Còn hàng (MISA: ${p.misaStock} | BD: ${p.bdStock})`) : '';
+    const ruleStatus = Number.isFinite(p.totalStock) ? (p.totalStock < 10 ? 'Hết hàng (<10)' : `Còn hàng (Đà Nẵng: ${daNang} | BD: ${bd})`) : '';
     const row = [
       p.productId, p.name, p.brand, p.category, p.spec,
-      p.resolvedPrice || 'Liên hệ', misa, bd, total, ruleStatus, status, p.sourceLabel || '',
+      p.resolvedPrice || 'Liên hệ', misa, daNang, bd, total, ruleStatus, status, p.sourceLabel || '',
       p.active, p.indication, p.image,
     ];
     lines.push(row.map(escapeCell).join(','));

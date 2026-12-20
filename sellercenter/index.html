@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#ea5a2a">
   <title>An Tín Pharma — Seller Center</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261215-stock-rule-1">
+  <link rel="stylesheet" href="styles.css?v=20261220-warehouses-banners-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -77,7 +77,7 @@
               <span class="nav-badge" id="navProductsCount">0</span>
             </button>
             <button class="nav-subitem" data-view="stock-report" type="button">
-              <span>Báo cáo tồn tổng</span>
+              <span>Báo cáo tồn 2 kho</span>
               <span class="nav-badge nav-badge-soft" id="navMismatchCount" hidden>0</span>
             </button>
             <button class="nav-subitem" data-view="editor" type="button">
@@ -93,6 +93,12 @@
             </button>
           </div>
         </div>
+
+        <button class="nav-item" data-view="banners" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+          <span>Quảng cáo hãng dược</span>
+          <span class="nav-badge nav-badge-soft" id="navBannersCount">0</span>
+        </button>
 
         <button class="nav-item" data-view="orders" type="button">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
@@ -240,7 +246,7 @@
                 </div>
               </div>
               <div class="toolbar-right">
-                <button class="btn btn-outline" type="button" data-view-jump="stock-report">📊 Báo cáo tồn tổng</button>
+                <button class="btn btn-outline" type="button" data-view-jump="stock-report">📊 Báo cáo tồn 2 kho</button>
                 <button id="exportCsvBtn" class="btn btn-outline" type="button">↓ Tải xuống CSV</button>
                 <button class="btn btn-outline" type="button" data-view-jump="import">↑ Nhập hàng loạt</button>
                 <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm</button>
@@ -637,17 +643,17 @@
           </div>
         </section>
 
-        <!-- VIEW 5B: STOCK REPORT (BÁO CÁO TỒN TỔNG MISA + BD) -->
+        <!-- VIEW 5B: STOCK REPORT (BÁO CÁO TỒN 2 KHO ĐÀ NẴNG & BD) -->
         <section id="view-stock-report" class="view-section" hidden>
           <div class="page-head">
             <div>
-              <h1>Báo cáo tồn tổng trang web (MISA + Thuocsi Miền Nam)</h1>
-              <p class="subtitle">Quy tắc tự động: <strong>Tồn kho MISA + Tồn kho Thuocsi Miền Nam (BD) &lt; 10 ⇒ Hết hàng</strong> · <strong>≥ 10 ⇒ Còn hàng</strong> (hiển thị chi tiết từng kho cho từng sản phẩm).</p>
+              <h1>Báo cáo tồn kho 2 kho (Kho Đà Nẵng &amp; Kho BD)</h1>
+              <p class="subtitle">Công thức thực tế: <strong>Kho Đà Nẵng = Tồn MISA − Tồn sàn (BD)</strong> · <strong>Tổng tồn = Kho Đà Nẵng + Kho BD (&lt; 10 ⇒ Hết hàng · ≥ 10 ⇒ Còn hàng)</strong>.</p>
             </div>
             <div class="page-head-actions">
               <button id="reportRefreshBtn" class="btn btn-outline" type="button">↻ Cập nhật tồn mới nhất</button>
               <button id="reportApplyRuleBtn" class="btn btn-primary" type="button">⚡ Áp dụng Rule (&lt; 10) lên web</button>
-              <button id="reportExportCsvBtn" class="btn btn-outline" type="button">↓ Xuất CSV tồn tổng</button>
+              <button id="reportExportCsvBtn" class="btn btn-outline" type="button">↓ Xuất CSV tồn 2 kho</button>
             </div>
           </div>
 
@@ -657,13 +663,14 @@
             <div class="report-toolbar">
               <div class="search-box">
                 <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input id="reportSearch" type="search" placeholder="Tìm ID, tên sản phẩm, hãng trong báo cáo tồn tổng…" autocomplete="off">
+                <input id="reportSearch" type="search" placeholder="Tìm ID, tên sản phẩm, hãng trong báo cáo tồn 2 kho…" autocomplete="off">
               </div>
-              <select id="reportSort" aria-label="Sắp xếp báo cáo tồn tổng">
+              <select id="reportSort" aria-label="Sắp xếp báo cáo tồn 2 kho">
                 <option value="total_desc" selected>Tổng tồn giảm dần</option>
                 <option value="total_asc">Tổng tồn tăng dần</option>
-                <option value="misa_desc">Tồn MISA giảm dần</option>
-                <option value="bd_desc">Tồn BD giảm dần</option>
+                <option value="danang_desc">Kho Đà Nẵng giảm dần</option>
+                <option value="bd_desc">Kho BD giảm dần</option>
+                <option value="misa_desc">Tồn MISA gốc giảm dần</option>
                 <option value="name_asc">Tên sản phẩm A → Z</option>
               </select>
             </div>
@@ -677,11 +684,12 @@
                   <tr>
                     <th class="col-stt">STT</th>
                     <th class="col-product">Sản phẩm</th>
-                    <th style="min-width:110px;text-align:right">Tồn MISA</th>
-                    <th style="min-width:125px;text-align:right">Tồn BD (MN)</th>
-                    <th style="min-width:210px">Tổng tồn &amp; Chi tiết</th>
-                    <th style="min-width:130px">Quy tắc (≥ 10)</th>
-                    <th style="min-width:130px">Trạng thái web</th>
+                    <th style="min-width:105px;text-align:right">Tồn MISA</th>
+                    <th style="min-width:125px;text-align:right">Kho Đà Nẵng</th>
+                    <th style="min-width:115px;text-align:right">Kho BD (MN)</th>
+                    <th style="min-width:210px">Tổng tồn &amp; 2 kho</th>
+                    <th style="min-width:125px">Quy tắc (≥ 10)</th>
+                    <th style="min-width:125px">Trạng thái web</th>
                     <th class="col-actions">Thao tác</th>
                   </tr>
                 </thead>
@@ -703,6 +711,108 @@
                 <span id="reportPageIndicator" class="page-indicator">1 / 1</span>
                 <button id="nextReportPage" class="btn btn-ghost btn-sm" type="button" aria-label="Trang sau">›</button>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5C: PHARMA BRAND ADVERTISING BANNERS -->
+        <section id="view-banners" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Quảng cáo hãng dược (Banner đầu trang antinpharma.vn)</h1>
+              <p class="subtitle">Quản lý dải banner chạy quảng cáo cho các hãng dược. Khi lưu, thay đổi hiển thị realtime ngay trên <strong>antinpharma.vn</strong>. Nếu chưa tạo banner riêng, web tự hiển thị bộ banner hãng dược nổi bật mặc định.</p>
+            </div>
+            <div class="page-head-actions">
+              <button id="addBannerBtn" class="btn btn-outline" type="button">+ Thêm banner hãng dược</button>
+              <button id="saveBannersBtn" class="btn btn-primary" type="button">✓ Lưu &amp; Xuất bản lên web</button>
+            </div>
+          </div>
+
+          <div class="banner-admin-layout">
+            <div class="card">
+              <div class="card-head">
+                <h2>Danh sách banner đang cấu hình (<span id="bannerListCount">0</span> / 12)</h2>
+                <span id="bannerSavedMeta" class="muted-sm"></span>
+              </div>
+              <div id="bannerListContainer" class="banner-list-box"></div>
+            </div>
+
+            <div class="card" id="bannerEditorCard">
+              <div class="card-head">
+                <h2 id="bannerEditorHeading">Thêm / Chỉnh sửa banner</h2>
+                <button id="resetBannerFormBtn" class="btn btn-ghost btn-sm" type="button">Tạo mới</button>
+              </div>
+              <form id="bannerEditorForm" class="form-stack p-20">
+                <input type="hidden" id="bnEditIdx" value="-1">
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="bnBrand">Tên hãng dược</label>
+                    <input id="bnBrand" type="text" list="brandDatalist" maxlength="100" placeholder="VD: Domesco, DHG Pharma">
+                  </div>
+                  <div class="field">
+                    <label for="bnBadge">Nhãn trên cùng</label>
+                    <input id="bnBadge" type="text" maxlength="40" placeholder="VD: ĐỐI TÁC CHÍNH HÃNG">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="bnTitle">Tiêu đề quảng cáo</label>
+                  <input id="bnTitle" type="text" maxlength="140" placeholder="VD: Domesco — Danh mục thuốc kê đơn chuẩn GMP-WHO">
+                </div>
+                <div class="field">
+                  <label for="bnSubtitle">Mô tả ngắn</label>
+                  <textarea id="bnSubtitle" rows="2" maxlength="240" placeholder="Thông điệp nổi bật của hãng dược hoặc chiến dịch…"></textarea>
+                </div>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="bnCtaText">Chữ trên nút hành động</label>
+                    <input id="bnCtaText" type="text" maxlength="50" placeholder="VD: Xem sản phẩm Domesco →">
+                  </div>
+                  <div class="field">
+                    <label for="bnTheme">Màu nền banner</label>
+                    <select id="bnTheme">
+                      <option value="teal">Xanh Teal (An Tín)</option>
+                      <option value="navy">Xanh Navy (Doanh nghiệp)</option>
+                      <option value="emerald">Xanh Ngọc (Dược liệu)</option>
+                      <option value="amber">Cam Vàng (Nổi bật)</option>
+                      <option value="rose">Đỏ Hồng (Chiến dịch)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="bnLinkType">Khi khách bấm vào banner</label>
+                    <select id="bnLinkType">
+                      <option value="brand">Lọc sản phẩm theo Hãng dược</option>
+                      <option value="category">Lọc sản phẩm theo Danh mục</option>
+                      <option value="zalo">Mở Zalo OA An Tín Pharma</option>
+                      <option value="url">Mở đường dẫn ngoài (https://)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bnLinkValue">Giá trị đích (Tên hãng / Danh mục / URL)</label>
+                    <input id="bnLinkValue" type="text" maxlength="500" placeholder="VD: Domesco hoặc https://...">
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Ảnh banner thiết kế riêng <span class="opt">(tùy chọn — kích thước gợi ý 1280×260px)</span></label>
+                  <div class="image-upload-row">
+                    <label class="btn btn-outline btn-sm file-btn">
+                      <input id="bnImageFile" type="file" accept="image/webp,image/jpeg,image/png,image/gif,image/avif" hidden>
+                      <span>📷 Tải ảnh banner từ máy</span>
+                    </label>
+                    <button id="bnClearImage" type="button" class="btn btn-ghost btn-sm" hidden>Xóa ảnh</button>
+                    <span id="bnUploadStatus" class="muted-sm"></span>
+                  </div>
+                  <input id="bnImageUrl" type="url" maxlength="600" placeholder="Hoặc dán link ảnh HTTPS / /media/...">
+                </div>
+                <label class="inline-check">
+                  <input id="bnActive" type="checkbox" checked>
+                  <span>Đang bật hiển thị trên website antinpharma.vn</span>
+                </label>
+                <div class="modal-actions">
+                  <button type="submit" class="btn btn-primary" id="bnApplyItemBtn">Thêm vào danh sách banner</button>
+                </div>
+              </form>
             </div>
           </div>
         </section>
@@ -879,6 +989,6 @@
   <script src="config.js?v=20261215-1"></script>
   <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
   <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
-  <script type="module" src="app.js?v=20261215-stock-rule-1"></script>
+  <script type="module" src="app.js?v=20261220-warehouses-banners-1"></script>
 </body>
 </html>

@@ -26,7 +26,8 @@ window.ANTIN_CONFIG = {
   DETAIL_SHEET_NAME: "Sheet1",
 
   // Tồn kho MISA AMIS (TongHop_SKU!A:D) ghép với tồn Thuocsi Miền Nam (BD).
-  // Rule xác nhận 15/12/2026: (Tồn MISA + Tồn BD) < 10 => Hết hàng; >= 10 => Còn hàng.
+  // Rule xác nhận 20/12/2026: Tồn thực tế Kho Đà Nẵng = max(0, Tồn MISA - Tồn sàn BD);
+  // Tổng tồn 2 kho = Kho Đà Nẵng + Kho BD; Tổng < 10 => Hết hàng; >= 10 => Còn hàng.
   MISA_STOCK_SHEET_URL: "https://docs.google.com/spreadsheets/d/1fxi9eZOEHIfXnhJiXmzj8sBtdUQz-EQMqoOz1P-1_OE/edit",
   MISA_STOCK_SHEET_NAME: "TongHop_SKU",
   MIN_TOTAL_STOCK: 10,

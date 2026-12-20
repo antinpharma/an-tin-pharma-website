@@ -401,42 +401,52 @@ test('PRIVATE_PRICES pushes prices to Worker, strips price from public catalogue
   }
 });
 
-test('combined MISA + Thuocsi Miền Nam (BD) stock rule: total < 10 is out_of_stock, >= 10 is in_stock, private bdStocks pushed without leaking to catalogue.js', () => {
+test('2-warehouse stock rule: Kho Đà Nẵng = max(0, MISA - BD), total = ĐN + BD (< 10 out_of_stock), publishes status only without leaking counts', () => {
   const dsValues = [
-    ['Update: 11h 15/12'],
+    ['Update: 11h 20/12'],
     ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng'],
-    [1146, 'MIENNAM', 'Klenzit', 'Glenmark', 'Thuốc kê đơn', 113, 3],   // BD=3 + MISA=6 => 9 (< 10 => out_of_stock)
-    [1505, 'MIENNAM', 'Nexium', 'Astra', 'Thuốc kê đơn', 322, 23],     // BD=23 + MISA=17 => 40 (>= 10 => in_stock)
-    [2001, 'MIENNAM', 'OnlyMisa', 'DHG', 'Thuốc kê đơn', 50, 0],       // BD=0 + MISA=10 => 10 (>= 10 => in_stock)
-    [2002, 'MIENNAM', 'Exact10', 'DHG', 'Thuốc kê đơn', 50, 4],        // BD=4 + MISA=6 => 10 (>= 10 => in_stock)
+    [1146, 'MIENNAM', 'Klenzit', 'Glenmark', 'Thuốc kê đơn', 113, 3],   // MISA=9, BD=3 => ĐN=6, Tổng=9 (< 10 => out_of_stock)
+    [1505, 'MIENNAM', 'Nexium', 'Astra', 'Thuốc kê đơn', 322, 23],     // MISA=40, BD=23 => ĐN=17, Tổng=40 (>= 10 => in_stock, both warehouses)
+    [2001, 'MIENNAM', 'OnlyDaNang', 'DHG', 'Thuốc kê đơn', 50, 0],     // MISA=10, BD=0 => ĐN=10, Tổng=10 (>= 10 => ĐN in_stock, BD out)
+    [2002, 'MIENNAM', 'OnlyBdLag', 'DHG', 'Thuốc kê đơn', 50, 12],     // MISA=5, BD=12 => ĐN=0, Tổng=12 (>= 10 => ĐN out, BD in_stock)
+    [2003, 'MIENNAM', 'ExactBd10', 'DHG', 'Thuốc kê đơn', 50, 10],     // MISA=10, BD=10 => ĐN=0, Tổng=10 (>= 10 => ĐN out, BD in_stock)
   ];
   const checkValues = [
-    ['', 'Update: 11h 15/12'],
+    ['', 'Update: 11h 20/12'],
     ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'],
     ['', 1146, 'MIENNAM', '', '', 'Thuốc kê đơn'],
     ['', 1505, 'MIENNAM', '', '', 'Thuốc kê đơn'],
     ['', 2002, 'MIENNAM', '', '', 'Thuốc kê đơn'],
-    // 2001 intentionally absent from Check Daily -> BD = 0, but MISA = 10 still keeps it in_stock!
+    ['', 2003, 'MIENNAM', '', '', 'Thuốc kê đơn'],
+    // 2001 intentionally absent from Check Daily -> BD = 0, but MISA = 10 => Kho Đà Nẵng = 10 keeps it in_stock!
   ];
   const misaValues = [
     ['Mã hàng', 'Tên hàng', 'ĐVT', 'SL tồn (API)'],
-    ['1146', 'Klenzit', 'Tuýp', 6],
-    ['1505', 'Nexium', 'Hộp', 17],
-    ['2001', 'OnlyMisa', 'Hộp', '10'],
-    ['2002', 'Exact10', 'Hộp', 6],
+    ['1146', 'Klenzit', 'Tuýp', 9],
+    ['1505', 'Nexium', 'Hộp', 40],
+    ['2001', 'OnlyDaNang', 'Hộp', '10'],
+    ['2002', 'OnlyBdLag', 'Hộp', 5],
+    ['2003', 'ExactBd10', 'Hộp', 10],
   ];
   const list = [
     { productId: '1146', name: 'Klenzit', visible: true },
     { productId: '1505', name: 'Nexium', visible: true },
-    { productId: '2001', name: 'OnlyMisa', visible: true },
-    { productId: '2002', name: 'Exact10', visible: true },
+    { productId: '2001', name: 'OnlyDaNang', visible: true },
+    { productId: '2002', name: 'OnlyBdLag', visible: true },
+    { productId: '2003', name: 'ExactBd10', visible: true },
   ];
   const { products: out, bdStocks } = applyCombinedStockRule(list, dsValues, checkValues, misaValues, 10);
-  assert.equal(out.find(p => p.productId === '1146').availability, 'out_of_stock'); // 6 + 3 = 9 < 10
-  assert.equal(out.find(p => p.productId === '1505').availability, 'in_stock');     // 17 + 23 = 40 >= 10
-  assert.equal(out.find(p => p.productId === '2001').availability, 'in_stock');     // 10 + 0 = 10 >= 10
-  assert.equal(out.find(p => p.productId === '2002').availability, 'in_stock');     // 6 + 4 = 10 >= 10
-  assert.deepEqual(bdStocks, { '1146': 3, '1505': 23, '2001': 0, '2002': 4 });
-  assert.doesNotMatch(JSON.stringify(out), /bdStocks|misaStock/);
-  assert.equal(readMisaStocks(misaValues).get('1505'), 17);
+  assert.equal(out.find(p => p.productId === '1146').availability, 'out_of_stock');
+  assert.deepEqual(out.find(p => p.productId === '1146').warehouses, { dn: 'out_of_stock', bd: 'out_of_stock' });
+  assert.equal(out.find(p => p.productId === '1505').availability, 'in_stock');
+  assert.deepEqual(out.find(p => p.productId === '1505').warehouses, { dn: 'in_stock', bd: 'in_stock' });
+  assert.equal(out.find(p => p.productId === '2001').availability, 'in_stock');
+  assert.deepEqual(out.find(p => p.productId === '2001').warehouses, { dn: 'in_stock', bd: 'out_of_stock' });
+  assert.equal(out.find(p => p.productId === '2002').availability, 'in_stock');
+  assert.deepEqual(out.find(p => p.productId === '2002').warehouses, { dn: 'out_of_stock', bd: 'in_stock' });
+  assert.equal(out.find(p => p.productId === '2003').availability, 'in_stock');
+  assert.deepEqual(out.find(p => p.productId === '2003').warehouses, { dn: 'out_of_stock', bd: 'in_stock' });
+  assert.deepEqual(bdStocks, { '1146': 3, '1505': 23, '2001': 0, '2002': 12, '2003': 10 });
+  assert.doesNotMatch(JSON.stringify(out), /bdStocks|misaStock|daNangStock|"\d{2}"/);
+  assert.equal(readMisaStocks(misaValues).get('1505'), 40);
 });

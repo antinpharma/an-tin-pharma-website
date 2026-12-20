@@ -144,11 +144,11 @@ test('parses JSON array or wrapped API payload and exports UTF-8 BOM CSV cleanly
   const csvOut = exportProductsToCsv([{
     productId: '2020143', name: 'Sữa rửa mặt, Cetaphil', brand: 'Cetaphil',
     category: 'Dược mỹ phẩm', spec: 'Chai 125ml', resolvedPrice: '25.000đ',
-    misaStock: 17, bdStock: 23, totalStock: 40,
+    misaStock: 40, daNangStock: 17, bdStock: 23, totalStock: 40,
     visible: true, availability: 'in_stock', sourceLabel: 'Tự thêm',
   }]);
   assert.ok(csvOut.startsWith('\uFEFFproduct_id,'));
-  assert.match(csvOut, /ton_misa,ton_bd_mien_nam,tong_ton,quy_tac_ton_10/);
+  assert.match(csvOut, /ton_misa,ton_kho_da_nang,ton_kho_bd,tong_ton,quy_tac_ton_10/);
   assert.match(csvOut, /"Sữa rửa mặt, Cetaphil"/);
-  assert.match(csvOut, /,17,23,40,Còn hàng \(MISA: 17 \| BD: 23\),/);
+  assert.match(csvOut, /,40,17,23,40,Còn hàng \(Đà Nẵng: 17 \| BD: 23\),/);
 });

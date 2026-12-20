@@ -10,6 +10,7 @@ let activeCategory = 'Tất cả';
 let activeGroup = 'all';
 let activeDepartment = 'all';
 let activeBrand = 'all';
+let activeWarehouse = 'all';
 let inStockOnly = false;
 let savedOnly = false;
 let sortBy = 'default';
@@ -18,6 +19,9 @@ let showAllBrands = false;
 let megaActiveCategory = 'Tất cả';
 let openFilterToggle = null;
 let detailProductKey = null;
+let customBanners = [];
+let activeAdIndex = 0;
+let adAutoTimer = null;
 
 const GROUPS = window.ANTIN_GROUPS;
 const DEPARTMENTS = window.ANTIN_DEPARTMENTS;
@@ -494,9 +498,198 @@ function countActiveFilters(){
   if(activeGroup!=='all') n++;
   if(activeDepartment!=='all') n++;
   if(activeBrand!=='all') n++;
+  if(activeWarehouse!=='all') n++;
   if(inStockOnly) n++;
   if(savedOnly) n++;
   return n;
+}
+function warehouseMatches(p,wh){
+  if(wh==='all') return true;
+  if(p.availability==='out_of_stock') return false;
+  const split=p.warehouses && typeof p.warehouses==='object';
+  if(!split) return wh==='dn';
+  if(wh==='dn') return p.warehouses.dn==='in_stock';
+  if(wh==='bd') return p.warehouses.bd==='in_stock';
+  if(wh==='both') return p.warehouses.dn==='in_stock' && p.warehouses.bd==='in_stock';
+  return true;
+}
+function warehouseStatusMarkup(p,detailed=false){
+  const out=p.availability==='out_of_stock';
+  const split=p.warehouses && typeof p.warehouses==='object';
+  if(split){
+    const dnOk=!out && p.warehouses.dn==='in_stock';
+    const bdOk=!out && p.warehouses.bd==='in_stock';
+    if(detailed){
+      return `<div class="wh-status-grid">
+        <span class="wh-chip ${dnOk?'is-in':'is-out'}"><span class="wh-dot" aria-hidden="true"></span>Kho Đà Nẵng: <strong>${dnOk?'Còn hàng':'Hết hàng'}</strong></span>
+        <span class="wh-chip ${bdOk?'is-in':'is-out'}"><span class="wh-dot" aria-hidden="true"></span>Kho BD: <strong>${bdOk?'Còn hàng':'Hết hàng'}</strong></span>
+      </div>`;
+    }
+    return `<div class="wh-row" aria-label="Tình trạng 2 kho">
+      <span class="wh-pill ${dnOk?'is-in':'is-out'}" title="Kho Đà Nẵng: ${dnOk?'Còn hàng':'Hết hàng'}"><span class="wh-dot" aria-hidden="true"></span>Kho ĐN</span>
+      <span class="wh-pill ${bdOk?'is-in':'is-out'}" title="Kho BD (Miền Nam): ${bdOk?'Còn hàng':'Hết hàng'}"><span class="wh-dot" aria-hidden="true"></span>Kho BD</span>
+    </div>`;
+  }
+  if(detailed){
+    return `<div class="wh-status-grid"><span class="wh-chip ${out?'is-out':'is-in'}"><span class="wh-dot" aria-hidden="true"></span>${out?'Tạm hết hàng — Liên hệ Zalo để hỏi hàng':'Còn hàng sẵn sàng đặt'}</span></div>`;
+  }
+  return `<div class="stock-line ${out?'is-out':''}"><span class="stock-dot" aria-hidden="true"></span><span>${out?'Hết hàng':'Còn hàng'}</span></div>`;
+}
+function renderSidebarWarehouses(){
+  const container=document.getElementById('sidebarWarehouses');
+  if(!container) return;
+  const base=visibleProducts().filter(p=>activeCategory==='Tất cả'||p.category===activeCategory);
+  const options=[
+    ['all','Tất cả kho',base.length],
+    ['dn','Kho Đà Nẵng (Còn hàng)',base.filter(p=>warehouseMatches(p,'dn')).length],
+    ['bd','Kho BD — Miền Nam',base.filter(p=>warehouseMatches(p,'bd')).length],
+    ['both','Sẵn hàng cả 2 kho',base.filter(p=>warehouseMatches(p,'both')).length],
+  ];
+  container.innerHTML=options.map(([id,label,count])=>`
+    <button type="button" class="sidebar-radio-btn ${activeWarehouse===id?'active':''}" role="radio" aria-checked="${activeWarehouse===id}" data-warehouse="${id}">
+      <span class="radio-dot" aria-hidden="true"></span>
+      <span class="radio-label">${esc(label)}</span>
+      <span class="radio-count">${count}</span>
+    </button>`).join('');
+}
+function brandMonogram(name=''){
+  const parts=String(name).trim().split(/[\s-]+/).filter(Boolean);
+  if(parts.length>=2) return (parts[0][0]+parts[1][0]).toUpperCase();
+  return String(name).trim().slice(0,2).toUpperCase() || 'AT';
+}
+function defaultBrandBanners(){
+  const counts=new Map();
+  for(const p of visibleProducts()){
+    if(p.brand) counts.set(p.brand,(counts.get(p.brand)||0)+1);
+  }
+  const hasBrand=name=>counts.get(name)||0;
+  const slides=[];
+  if(hasBrand('Domesco')){
+    slides.push({
+      id:'def-domesco',badge:'ĐỐI TÁC DƯỢC PHẨM NỔI BẬT',brand:'Domesco',
+      title:'Domesco — Danh mục dược phẩm chính hãng tại An Tín Pharma',
+      subtitle:`${hasBrand('Domesco')} sản phẩm thuốc kê đơn, không kê đơn & hỗ trợ sức khỏe sẵn sàng tra cứu tại Kho Đà Nẵng và Kho BD.`,
+      ctaText:'Xem danh mục Domesco →',linkType:'brand',linkValue:'Domesco',theme:'teal',image:''
+    });
+  }
+  if(hasBrand('DHG Pharma')){
+    slides.push({
+      id:'def-dhg',badge:'HÃNG DƯỢC TIÊU BIỂU',brand:'DHG Pharma',
+      title:'Dược Hậu Giang (DHG Pharma) — Nguồn hàng ổn định cho nhà thuốc',
+      subtitle:`${hasBrand('DHG Pharma')} sản phẩm chính hãng, minh bạch hoạt chất & phân loại kê đơn, cập nhật bảng giá định kỳ hằng ngày.`,
+      ctaText:'Xem sản phẩm DHG Pharma →',linkType:'brand',linkValue:'DHG Pharma',theme:'navy',image:''
+    });
+  }
+  if(hasBrand('Traphaco')){
+    slides.push({
+      id:'def-traphaco',badge:'THƯƠNG HIỆU DƯỢC PHẨM',brand:'Traphaco',
+      title:'Traphaco — Đông dược hiện đại & thuốc thiết yếu cho quầy thuốc',
+      subtitle:`${hasBrand('Traphaco')} sản phẩm được nhà thuốc tin dùng, đăng nhập tài khoản để xem giá sỉ và gửi yêu cầu đặt hàng nhanh.`,
+      ctaText:'Xem sản phẩm Traphaco →',linkType:'brand',linkValue:'Traphaco',theme:'emerald',image:''
+    });
+  }
+  if(hasBrand('Mega We Care')){
+    slides.push({
+      id:'def-mega',badge:'CHĂM SÓC SỨC KHỎE',brand:'Mega We Care',
+      title:'Mega We Care — Vitamin, khoáng chất & thực phẩm bảo vệ sức khỏe',
+      subtitle:`${hasBrand('Mega We Care')} sản phẩm chính hãng, hỗ trợ tra cứu hoạt chất và xác nhận đơn nhanh qua Zalo OA.`,
+      ctaText:'Xem sản phẩm Mega We Care →',linkType:'brand',linkValue:'Mega We Care',theme:'amber',image:''
+    });
+  }
+  slides.push({
+    id:'def-advertise',badge:'QUẢNG CÁO HÃNG DƯỢC',brand:'An Tín Pharma',
+    title:'Đặt banner quảng cáo hãng dược & chiến dịch ra mắt sản phẩm mới',
+    subtitle:'Hiển thị nổi bật ngay đầu trang antinpharma.vn, tiếp cận trực tiếp nhà thuốc, quầy thuốc và phòng khám đặt hàng hằng ngày.',
+    ctaText:'Liên hệ đặt quảng cáo qua Zalo OA →',linkType:'zalo',linkValue:'',theme:'rose',image:''
+  });
+  return slides;
+}
+function getActiveBanners(){
+  return customBanners.length ? customBanners : defaultBrandBanners();
+}
+function setAdSlide(index){
+  const slides=getActiveBanners();
+  if(!slides.length) return;
+  activeAdIndex=((index%slides.length)+slides.length)%slides.length;
+  const track=document.getElementById('adSlides');
+  if(track) track.style.transform=`translateX(-${activeAdIndex*100}%)`;
+  document.querySelectorAll('#adDots .ad-dot').forEach((dot,idx)=>{
+    dot.setAttribute('aria-selected',String(idx===activeAdIndex));
+  });
+}
+function stopAdAutoplay(){
+  if(adAutoTimer){clearInterval(adAutoTimer);adAutoTimer=null;}
+}
+function startAdAutoplay(){
+  stopAdAutoplay();
+  if(window.matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const slides=getActiveBanners();
+  if(slides.length<=1) return;
+  adAutoTimer=setInterval(()=>setAdSlide(activeAdIndex+1),5500);
+}
+function renderBrandAds(){
+  const slidesEl=document.getElementById('adSlides');
+  const dotsEl=document.getElementById('adDots');
+  const prevBtn=document.getElementById('adPrev');
+  const nextBtn=document.getElementById('adNext');
+  if(!slidesEl || !dotsEl) return;
+  const slides=getActiveBanners();
+  const brandCounts=new Map();
+  for(const p of visibleProducts()){
+    if(p.brand) brandCounts.set(p.brand,(brandCounts.get(p.brand)||0)+1);
+  }
+  slidesEl.innerHTML=slides.map((b,idx)=>{
+    const theme=['teal','navy','emerald','amber','rose'].includes(b.theme)?b.theme:'teal';
+    const hasImg=Boolean(b.image);
+    const hasCopy=Boolean(b.title||b.subtitle||b.badge);
+    const count=b.brand && brandCounts.has(b.brand) ? `${brandCounts.get(b.brand)} sản phẩm` : 'Chính hãng tại An Tín';
+    const actionAttrs=`data-ad-type="${esc(b.linkType||'brand')}" data-ad-val="${esc(b.linkValue||b.brand||'')}"`;
+    if(hasImg){
+      return `<article class="ad-slide has-image ${hasCopy?'':'image-only'} theme-${theme}" aria-label="Banner ${idx+1}">
+        <img class="ad-slide-bg" src="${esc(b.image)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}">
+        <div class="ad-slide-content">
+          ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
+          ${b.title?`<h2 class="ad-slide-title">${esc(b.title)}</h2>`:''}
+          ${b.subtitle?`<p class="ad-slide-sub">${esc(b.subtitle)}</p>`:''}
+          <button type="button" class="ad-slide-cta" ${actionAttrs}>${esc(b.ctaText||'Xem ngay')}</button>
+        </div>
+      </article>`;
+    }
+    return `<article class="ad-slide theme-${theme}" aria-label="Banner ${idx+1}">
+      <div class="ad-slide-content">
+        ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
+        <h2 class="ad-slide-title">${esc(b.title||b.brand)}</h2>
+        ${b.subtitle?`<p class="ad-slide-sub">${esc(b.subtitle)}</p>`:''}
+        <button type="button" class="ad-slide-cta" ${actionAttrs}>${esc(b.ctaText||'Xem sản phẩm')}</button>
+      </div>
+      <div class="ad-slide-badge-card" aria-hidden="true">
+        <span class="ad-brand-mono">${esc(brandMonogram(b.brand||b.title))}</span>
+        <strong>${esc(b.brand||'An Tín Pharma')}</strong>
+        <span>${esc(count)}</span>
+      </div>
+    </article>`;
+  }).join('');
+  dotsEl.innerHTML=slides.length>1?slides.map((b,idx)=>`<button type="button" class="ad-dot" role="tab" aria-selected="${idx===0}" aria-label="Banner ${idx+1}: ${esc(b.brand||b.title||'')}" data-ad-dot="${idx}"></button>`).join(''):'';
+  if(prevBtn) prevBtn.hidden=slides.length<=1;
+  if(nextBtn) nextBtn.hidden=slides.length<=1;
+  activeAdIndex=0;
+  setAdSlide(0);
+  startAdAutoplay();
+}
+function renderFeaturedBrandsRail(){
+  const rail=document.getElementById('featuredBrandsRail');
+  if(!rail) return;
+  const counts=new Map();
+  for(const p of visibleProducts()){
+    if(p.brand) counts.set(p.brand,(counts.get(p.brand)||0)+1);
+  }
+  const top=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'vi')).slice(0,12);
+  rail.innerHTML=top.map(([brand,count])=>`
+    <button type="button" class="brand-rail-pill ${activeBrand===brand?'active':''}" data-brand="${esc(brand)}" title="Xem ${count} sản phẩm của ${esc(brand)}">
+      <span class="brand-rail-mono" aria-hidden="true">${esc(brandMonogram(brand))}</span>
+      <span>${esc(brand)}</span>
+      <span class="brand-rail-cnt">${count}</span>
+    </button>`).join('');
 }
 function updatePageHeading(resultCount){
   const heading=document.getElementById('catalogHeading');
@@ -543,9 +736,11 @@ function refreshGroupFilters(candidates,resultCount){
     button.setAttribute('aria-pressed',String(selected));
   });
   const query=document.getElementById('searchInput').value.trim();
+  const whLabels={dn:'Kho Đà Nẵng',bd:'Kho BD (Miền Nam)',both:'Có hàng cả 2 kho'};
   const labels=[
     query?`Từ khóa “${query}” (${resultCount})`:'',
     activeCategory!=='Tất cả'?activeCategory:'',
+    activeWarehouse!=='all'?whLabels[activeWarehouse]:'',
     activeBrand!=='all'?`Hãng: ${activeBrand}`:'',
     activeDepartment!=='all'?`Khoa: ${DEPARTMENTS.labelFor(activeDepartment)}`:'',
     activeGroup!=='all'?GROUPS.labelFor(activeGroup):'',
@@ -568,7 +763,9 @@ function refreshGroupFilters(candidates,resultCount){
   const inStockB=document.getElementById('toolbarInStock');
   if(inStockA) inStockA.checked=inStockOnly;
   if(inStockB) inStockB.checked=inStockOnly;
+  renderSidebarWarehouses();
   renderSidebarBrands();
+  renderFeaturedBrandsRail();
   syncSavedUi();
   updatePageHeading(resultCount);
 }
@@ -759,6 +956,7 @@ function renderProducts(){
   const candidates=products.filter(p=>{
     if(!p.visible) return false;
     if(activeCategory!=='Tất cả' && p.category!==activeCategory) return false;
+    if(activeWarehouse!=='all' && !warehouseMatches(p,activeWarehouse)) return false;
     if(activeBrand!=='all' && p.brand!==activeBrand) return false;
     if(inStockOnly && p.availability==='out_of_stock') return false;
     if(savedOnly && !savedKeys.has(productKey(p))) return false;
@@ -813,10 +1011,7 @@ function appendProducts(){
           ${groupLabel&&groupLabel!=='Chưa phân nhóm'?`<span class="product-group-label" title="${esc(groupLabel)}">${esc(groupLabel)}</span>`:''}
         </div>
         <div class="price-slot" data-price-key="${esc(key)}">${priceSlotMarkup(p)}</div>
-        <div class="stock-line ${out?'is-out':''}">
-          <span class="stock-dot" aria-hidden="true"></span>
-          <span>${out?'Hết hàng':'Còn hàng'}</span>
-        </div>
+        ${warehouseStatusMarkup(p,false)}
         <div class="brand-row">
           ${p.brand?`<button type="button" class="brand-link" data-brand="${esc(p.brand)}" title="Lọc hãng ${esc(p.brand)}"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg><span>${esc(p.brand)}</span></button>`:'<span></span>'}
           <button type="button" class="detail-mini-btn" data-open-detail="${esc(key)}">Chi tiết</button>
@@ -858,14 +1053,12 @@ function openProductDetail(key){
         <h2 class="pdp-title" id="detailTitle">${esc(p.name)}</h2>
         <div class="pdp-price-row">
           <div class="price-slot" data-price-key="${esc(key)}">${priceSlotMarkup(p)}</div>
-          <div class="stock-line ${out?'is-out':''}">
-            <span class="stock-dot" aria-hidden="true"></span>
-            <span>${out?'Tạm hết hàng — Liên hệ Zalo để hỏi hàng':'Còn hàng sẵn sàng đặt'}</span>
-          </div>
+          ${warehouseStatusMarkup(p,true)}
         </div>
         <div class="pdp-spec-card">
           <h3>Thông tin sản phẩm</h3>
           <dl class="pdp-spec-rows">
+            ${p.warehouses?`<div class="pdp-spec-row"><dt>Tình trạng 2 kho</dt><dd>Kho Đà Nẵng: <strong>${!out&&p.warehouses.dn==='in_stock'?'Còn hàng':'Hết hàng'}</strong> · Kho BD: <strong>${!out&&p.warehouses.bd==='in_stock'?'Còn hàng':'Hết hàng'}</strong></dd></div>`:''}
             <div class="pdp-spec-row"><dt>Phân loại</dt><dd>${esc(p.category||'Đang cập nhật')}</dd></div>
             <div class="pdp-spec-row"><dt>Hoạt chất</dt><dd>${esc(p.active||'Đang cập nhật')}</dd></div>
             <div class="pdp-spec-row"><dt>Chỉ định</dt><dd>${esc(p.indication||'Đang cập nhật')}</dd></div>
@@ -999,12 +1192,18 @@ async function loadCatalogOverlay(){
     const res=await fetch(url,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
     if(!res.ok) return;
     const data=await res.json();
-    if(data?.ok!==true || !data.items || typeof data.items!=='object' || !Object.keys(data.items).length) return;
+    if(data?.ok!==true) return;
+    if(Array.isArray(data.banners)){
+      customBanners=data.banners;
+      renderBrandAds();
+    }
+    if(!data.items || typeof data.items!=='object' || !Object.keys(data.items).length) return;
     const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
     products=applyCatalogOverlay(base,data.items);
     if(!cartTouched) cart=restoreCart();
     savedKeys=restoreSaved();
     rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
+    renderBrandAds();
     renderProducts(); renderCart();
   }catch{}
 }
@@ -1012,6 +1211,7 @@ async function loadProducts(){
   products=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
   savedKeys=restoreSaved();
   rebuildCategories(); renderCategories(); renderGroups(); renderDepartments();
+  renderBrandAds();
 }
 
 /* Header Popovers, Mega Menu, Mobile Filter Sheet & Mobile Menu Drawer */
@@ -1152,7 +1352,7 @@ document.addEventListener('keydown',event=>{
 });
 
 function resetAllFilters({focusSearch=false,scroll=true}={}){
-  activeGroup='all';activeDepartment='all';activeCategory='Tất cả';activeBrand='all';
+  activeGroup='all';activeDepartment='all';activeCategory='Tất cả';activeBrand='all';activeWarehouse='all';
   inStockOnly=false;savedOnly=false;brandSearchQuery='';
   document.getElementById('searchInput').value='';
   document.getElementById('brandFilterSearch').value='';
@@ -1261,6 +1461,13 @@ document.addEventListener('error',event=>{
   }
 },true);
 
+document.getElementById('adPrev')?.addEventListener('click',()=>{setAdSlide(activeAdIndex-1);startAdAutoplay();});
+document.getElementById('adNext')?.addEventListener('click',()=>{setAdSlide(activeAdIndex+1);startAdAutoplay();});
+document.getElementById('adCarousel')?.addEventListener('mouseenter',stopAdAutoplay);
+document.getElementById('adCarousel')?.addEventListener('mouseleave',startAdAutoplay);
+document.getElementById('adCarousel')?.addEventListener('focusin',stopAdAutoplay);
+document.getElementById('adCarousel')?.addEventListener('focusout',startAdAutoplay);
+
 /* Unified Delegated Click Handling */
 document.addEventListener('click',event=>{
   const target=event.target.closest('button, a');
@@ -1297,6 +1504,30 @@ document.addEventListener('click',event=>{
   }
   if(target.dataset.cat!==undefined){
     selectCategory(target.dataset.cat,{scroll:!document.getElementById('filterSidebar').classList.contains('is-open')});
+    return;
+  }
+  if(target.dataset.adDot!==undefined){
+    setAdSlide(Number(target.dataset.adDot)||0);
+    startAdAutoplay();
+    return;
+  }
+  if(target.dataset.adType){
+    const type=target.dataset.adType, val=target.dataset.adVal||'';
+    if(type==='brand' && val){
+      activeBrand=val;activeCategory='Tất cả';renderCategories();renderProducts();revealSearchResults();
+    }else if(type==='category' && val){
+      selectCategory(val);
+    }else if(type==='url' && /^https:\/\//i.test(val)){
+      window.open(val,'_blank','noopener,noreferrer');
+    }else if(CONFIG.ZALO_URL){
+      window.open(CONFIG.ZALO_URL,'_blank','noopener,noreferrer');
+    }
+    return;
+  }
+  if(target.dataset.warehouse!==undefined){
+    activeWarehouse=target.dataset.warehouse;
+    renderProducts();
+    if(!document.getElementById('filterSidebar').classList.contains('is-open')) revealSearchResults();
     return;
   }
   if(target.dataset.brand!==undefined){
@@ -1449,6 +1680,7 @@ function initFooterContacts(){
   const links=[
     ['topBarZalo',CONFIG.ZALO_URL],
     ['navZaloQuick',CONFIG.ZALO_URL],
+    ['brandAdContact',CONFIG.ZALO_URL],
     ['footerZalo',CONFIG.ZALO_URL],
     ['footerSocialZalo',CONFIG.ZALO_URL],
     ['floatingZalo',CONFIG.ZALO_URL],

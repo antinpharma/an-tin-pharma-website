@@ -27,7 +27,7 @@
   <meta name="twitter:description" content="Tra cứu hoạt chất, chỉ định, phân loại thuốc kê đơn &amp; không kê đơn. Đăng nhập để xem giá và đặt hàng tại antinpharma.vn.">
   <meta name="twitter:image" content="https://antinpharma.vn/images/og-share.png">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=20261217-banthuocsi-ui-1">
+  <link rel="stylesheet" href="style.css?v=20261220-ads-warehouses-1">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"An Tín Pharma","url":"https://antinpharma.vn/","logo":"https://antinpharma.vn/logo.svg","sameAs":["https://www.facebook.com/profile.php?id=61594629503087","https://zalo.me/4421242006656427924"]}</script>
 </head>
 <body>
@@ -179,6 +179,27 @@
 
 <main id="top" class="site-canvas">
   <section class="wrap catalog-shell" id="products">
+    <section class="brand-ads-strip" id="brandAdsStrip" aria-label="Quảng cáo và thương hiệu dược phẩm nổi bật">
+      <div class="ad-carousel" id="adCarousel">
+        <div class="ad-viewport">
+          <div class="ad-slides" id="adSlides"></div>
+        </div>
+        <button type="button" class="ad-nav-btn ad-prev" id="adPrev" aria-label="Banner trước">‹</button>
+        <button type="button" class="ad-nav-btn ad-next" id="adNext" aria-label="Banner tiếp theo">›</button>
+        <div class="ad-dots" id="adDots" role="tablist" aria-label="Chọn banner quảng cáo"></div>
+      </div>
+      <div class="brand-rail">
+        <div class="brand-rail-head">
+          <span class="brand-rail-label">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <span>Hãng dược nổi bật</span>
+          </span>
+          <a class="brand-rail-cta" id="brandAdContact" target="_blank" rel="noopener noreferrer">Đặt quảng cáo hãng dược ↗</a>
+        </div>
+        <div class="brand-rail-list" id="featuredBrandsRail" aria-label="Lọc nhanh theo hãng dược nổi bật"></div>
+      </div>
+    </section>
+
     <nav class="breadcrumb" aria-label="Đường dẫn trang">
       <button type="button" class="crumb-link" data-reset-catalog>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
@@ -229,6 +250,13 @@
             <summary><span>Danh mục sản phẩm</span></summary>
             <div class="sidebar-section-content">
               <div class="sidebar-radio-list" id="sidebarCategories" role="radiogroup" aria-label="Lọc theo danh mục"></div>
+            </div>
+          </details>
+
+          <details class="sidebar-section" open>
+            <summary><span>Kho hàng (Đà Nẵng &amp; BD)</span></summary>
+            <div class="sidebar-section-content">
+              <div class="sidebar-radio-list" id="sidebarWarehouses" role="radiogroup" aria-label="Lọc theo kho hàng"></div>
             </div>
           </details>
 
@@ -633,6 +661,6 @@
 <script src="product-departments.js?v=20261215-sellercenter-1"></script>
 <script src="accounts.js?v=20261215-account-name-1"></script>
 <script src="customer-tools.js?v=20261214-auth-hardening-1"></script>
-<script src="app.js?v=20261217-banthuocsi-ui-1"></script>
+<script src="app.js?v=20261220-ads-warehouses-1"></script>
 </body>
 </html>

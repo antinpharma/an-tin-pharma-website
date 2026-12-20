@@ -50,7 +50,7 @@ const state = {
   importNormalized: null,
   // Orders cache
   orders: null,
-  // MISA & Combined Stock Rule (MISA + BD < 10 => out_of_stock)
+  // MISA & 2-Warehouse Stock Rule (Kho Đà Nẵng = MISA - BD; Tổng = ĐN + BD < 10 => out_of_stock)
   bdStocks: {},
   bdStocksUpdatedAt: null,
   minTotalStock: 10,
@@ -66,10 +66,14 @@ const state = {
   selectedMisaCodes: new Set(),
   // Stock Report view
   reportSearch: '',
-  reportFilter: 'all', // 'all' | 'in_stock' | 'out_of_stock' | 'low_1_9' | 'saved_by_misa' | 'mismatch'
+  reportFilter: 'all', // 'all' | 'in_stock' | 'out_of_stock' | 'low_1_9' | 'has_dn' | 'has_bd' | 'saved_by_dn' | 'misa_lag' | 'mismatch'
   reportSort: 'total_desc',
   reportPage: 1,
   reportPageSize: 30,
+  // Pharma Brand Advertising Banners
+  banners: [],
+  bannersUpdatedAt: null,
+  bannersDirty: false,
 };
 
 const $ = id => document.getElementById(id);
@@ -293,6 +297,7 @@ function updateSidebarBadges() {
     mismatchEl.textContent = mismatchCount;
     mismatchEl.hidden = mismatchCount === 0;
   }
+  if ($('navBannersCount')) $('navBannersCount').textContent = state.banners.filter(b => b.active !== false).length;
   $('liveStatusText').textContent = state.overlayVersion ? `Realtime · v${state.overlayVersion}` : 'Realtime';
   $('sidebarVersion').textContent = state.overlayUpdatedAt
     ? `Cập nhật: ${formatDateTime(state.overlayUpdatedAt)}`
@@ -333,6 +338,9 @@ async function loadBootstrap({silent = false} = {}) {
     state.overrides = boot.overrides || {};
     state.drafts = boot.drafts || [];
     state.poolCount = boot.poolCount || 0;
+    state.banners = Array.isArray(boot.banners) ? boot.banners : [];
+    state.bannersUpdatedAt = boot.bannersUpdatedAt || null;
+    state.bannersDirty = false;
     state.overlayVersion = boot.overlayVersion || 0;
     state.overlayUpdatedAt = boot.overlayUpdatedAt || null;
     state.pricesUpdatedAt = boot.pricesUpdatedAt || null;
@@ -408,11 +416,15 @@ function getStockInfo(productId) {
   const misa = misaInfo ? Math.max(0, Math.round(Number(misaInfo.stock) || 0)) : 0;
   const hasBd = Object.hasOwn(state.bdStocks, id);
   const bd = hasBd ? Math.max(0, Math.round(Number(state.bdStocks[id]) || 0)) : 0;
-  const total = misa + bd;
+  // Tồn thực tế Kho Đà Nẵng = Tồn MISA - Tồn kho sàn (BD).
+  const daNangRaw = misa - bd;
+  const daNang = Math.max(0, daNangRaw);
+  const misaLag = daNangRaw < 0;
+  const total = daNang + bd;
   const threshold = state.minTotalStock || 10;
   const inStockByRule = total >= threshold;
   return {
-    misa, bd, total, threshold,
+    misa, daNang, daNangRaw, misaLag, bd, total, threshold,
     inStockByRule,
     ruleState: inStockByRule ? 'in_stock' : 'out_of_stock',
     hasMisa: Boolean(misaInfo),
@@ -434,17 +446,19 @@ function stockComboHtml(p, {showBar = false} = {}) {
   if (!loaded) return '<span class="muted-sm">Đang tải tồn…</span>';
   const low = !st.inStockByRule;
   const mismatch = p.visible && p.sellState !== st.ruleState;
-  const misaPct = st.total > 0 ? Math.round((st.misa / st.total) * 100) : 0;
-  const bdPct = st.total > 0 ? Math.max(0, 100 - misaPct) : 0;
-  return `<div class="stock-combo">
+  const dnPct = st.total > 0 ? Math.round((st.daNang / st.total) * 100) : 0;
+  const bdPct = st.total > 0 ? Math.max(0, 100 - dnPct) : 0;
+  const formulaTip = `MISA tổng: ${st.misa.toLocaleString('vi-VN')} − Sàn BD: ${st.bd.toLocaleString('vi-VN')} ⇒ Kho Đà Nẵng: ${st.daNang.toLocaleString('vi-VN')}`;
+  return `<div class="stock-combo" title="${esc(formulaTip)}">
     <div class="stock-total-row">
       <span class="stock-total-num ${low ? 'is-low' : ''}">${st.total.toLocaleString('vi-VN')}</span>
       <span class="stock-rule-tag ${low ? 'is-low' : ''}">${low ? `< ${st.threshold} · Hết` : 'Còn hàng'}</span>
-      ${mismatch ? `<span class="stock-mismatch-tag" title="Trạng thái trên web đang khác quy tắc MISA + BD < ${st.threshold}">≠ Rule</span>` : ''}
+      ${st.misaLag ? `<span class="stock-lag-tag" title="Tồn MISA (${st.misa}) đang nhỏ hơn tồn sàn BD (${st.bd}) — kiểm tra đồng bộ MISA">MISA&lt;BD</span>` : ''}
+      ${mismatch ? `<span class="stock-mismatch-tag" title="Trạng thái trên web đang khác quy tắc tồn 2 kho < ${st.threshold}">≠ Rule</span>` : ''}
     </div>
-    ${showBar && st.total > 0 ? `<div class="stock-ratio-bar" title="Tỷ lệ MISA ${misaPct}% · BD ${bdPct}%"><span class="stock-ratio-misa" style="width:${misaPct}%"></span><span class="stock-ratio-bd" style="width:${bdPct}%"></span></div>` : ''}
+    ${showBar && st.total > 0 ? `<div class="stock-ratio-bar" title="Tỷ lệ Kho Đà Nẵng ${dnPct}% · Kho BD ${bdPct}%"><span class="stock-ratio-dn" style="width:${dnPct}%"></span><span class="stock-ratio-bd" style="width:${bdPct}%"></span></div>` : ''}
     <div class="stock-split-chips">
-      <span class="stock-chip stock-chip-misa ${st.misa === 0 ? 'is-zero' : ''}">MISA: <b>${st.misa.toLocaleString('vi-VN')}</b></span>
+      <span class="stock-chip stock-chip-dn ${st.daNang === 0 ? 'is-zero' : ''}">Đà Nẵng: <b>${st.daNang.toLocaleString('vi-VN')}</b></span>
       <span class="stock-chip stock-chip-bd ${st.bd === 0 ? 'is-zero' : ''}">BD: <b>${st.bd.toLocaleString('vi-VN')}</b></span>
     </div>
   </div>`;
@@ -457,7 +471,7 @@ function misaItemToEditorProduct(item) {
   const suggestedPrice = item.lastSellPrice > 0
     ? Math.max(100, Math.round(item.lastSellPrice / 100) * 100).toLocaleString('vi-VN') + 'đ'
     : '';
-  const noteParts = [`MISA: ${st.misa.toLocaleString('vi-VN')} · BD: ${st.bd.toLocaleString('vi-VN')} (Tổng ${st.total.toLocaleString('vi-VN')})`];
+  const noteParts = [`Kho Đà Nẵng: ${st.daNang.toLocaleString('vi-VN')} · Kho BD: ${st.bd.toLocaleString('vi-VN')} (MISA gốc ${st.misa.toLocaleString('vi-VN')})`];
   if (item.costPrice > 0) noteParts.push(`Giá vốn MISA: ${item.costPrice.toLocaleString('vi-VN')}đ`);
   if (item.nearestExpiry) noteParts.push(`HSD: ${item.nearestExpiry}`);
   return {
@@ -498,10 +512,11 @@ function exportMisaToCsv(items) {
 const BREADCRUMBS = {
   dashboard: ['Trang chủ', 'Tổng quan'],
   products: ['Trang chủ', 'Sản phẩm', 'Danh sách sản phẩm'],
-  'stock-report': ['Trang chủ', 'Sản phẩm', 'Báo cáo tồn tổng (MISA + BD)'],
+  'stock-report': ['Trang chủ', 'Sản phẩm', 'Báo cáo tồn 2 kho (Đà Nẵng & BD)'],
   editor: ['Trang chủ', 'Sản phẩm', 'Thêm sản phẩm'],
   import: ['Trang chủ', 'Sản phẩm', 'Nhập từ Thuocsi / Excel'],
   drafts: ['Trang chủ', 'Sản phẩm', 'Bản nháp'],
+  banners: ['Trang chủ', 'Quảng cáo hãng dược'],
   orders: ['Trang chủ', 'Đơn hàng website'],
   settings: ['Trang chủ', 'Cài đặt & Đồng bộ'],
 };
@@ -529,6 +544,7 @@ function renderCurrentView() {
   if (state.view === 'dashboard') renderDashboard();
   else if (state.view === 'products') renderProductList();
   else if (state.view === 'stock-report') renderStockReport();
+  else if (state.view === 'banners') renderBannersView();
   else if (state.view === 'drafts') renderDrafts();
   else if (state.view === 'orders') void loadAndRenderOrders();
   else if (state.view === 'settings') renderSettings();
@@ -612,7 +628,7 @@ function renderSyncRows() {
     <div class="sync-row"><span>Lớp ghi đè Seller Center</span><strong>v${state.overlayVersion} · ${esc(formatDateTime(state.overlayUpdatedAt))}</strong></div>
     <div class="sync-row"><span>Kho MISA AMIS</span><strong>${state.misaLoaded ? `${state.misaItems.length.toLocaleString('vi-VN')} mã · ${esc(state.misaUpdatedAt || 'Đã tải')}` : 'Đang tải…'}</strong></div>
     <div class="sync-row"><span>Tồn Thuocsi Miền Nam (BD)</span><strong>${Object.keys(state.bdStocks).length ? `${Object.keys(state.bdStocks).length} mã · ${esc(formatDateTime(state.bdStocksUpdatedAt))}` : 'Chưa đồng bộ'}</strong></div>
-    <div class="sync-row"><span>Quy tắc hết hàng</span><strong>MISA + BD &lt; ${state.minTotalStock} ⇒ Hết hàng</strong></div>
+    <div class="sync-row"><span>Quy tắc 2 kho</span><strong>Kho Đà Nẵng = MISA − BD · Tổng &lt; ${state.minTotalStock} ⇒ Hết hàng</strong></div>
   `;
 }
 
@@ -702,7 +718,7 @@ function renderProductList() {
     <th class="col-product">Tên sản phẩm - Quy cách</th>
     <th class="col-category">Danh mục &amp; Nhóm</th>
     <th class="col-price">Giá bán (VNĐ)</th>
-    <th class="col-stock">Tồn tổng (MISA + BD)</th>
+    <th class="col-stock">Tồn 2 kho (Đà Nẵng · BD)</th>
     <th class="col-status">Trạng thái bán</th>
     <th class="col-actions">Hành động</th>
   </tr>`;
@@ -904,6 +920,10 @@ function renderMisaTable(baseMisa) {
         </td>
         <td class="col-price">
           <div class="misa-stock-val ${item.stock > 0 ? '' : 'is-zero'}">${item.stock.toLocaleString('vi-VN')} ${esc(item.unit || '')}</div>
+          <div class="stock-split-chips" style="margin-top:3px">
+            <span class="stock-chip stock-chip-dn ${getStockInfo(code).daNang === 0 ? 'is-zero' : ''}">ĐN: <b>${getStockInfo(code).daNang.toLocaleString('vi-VN')}</b></span>
+            <span class="stock-chip stock-chip-bd ${getStockInfo(code).bd === 0 ? 'is-zero' : ''}">BD: <b>${getStockInfo(code).bd.toLocaleString('vi-VN')}</b></span>
+          </div>
           <div class="misa-submeta">${item.nearestExpiry ? `HSD: ${esc(item.nearestExpiry)}` : 'Chưa có HSD'}${item.sold30d > 0 ? ` · Xuất 30N: ${item.sold30d.toLocaleString('vi-VN')}` : ''}</div>
         </td>
         <td class="col-price">
@@ -1511,7 +1531,7 @@ async function runLiveBatchPublish() {
 }
 
 // ============================================================
-// VIEW 5B: STOCK REPORT (BÁO CÁO TỒN TỔNG MISA + BD)
+// VIEW 5B: STOCK REPORT (BÁO CÁO TỒN 2 KHO ĐÀ NẴNG & BD)
 // ============================================================
 function buildStockReportRows() {
   const q = state.reportSearch ? stripAccents(state.reportSearch) : '';
@@ -1521,7 +1541,7 @@ function buildStockReportRows() {
       product: p,
       ...st,
       mismatch: p.visible && p.sellState !== st.ruleState,
-      savedByMisa: st.inStockByRule && st.bd < st.threshold && st.misa > 0,
+      savedByDn: st.inStockByRule && st.bd < st.threshold && st.daNang > 0,
     };
   }).filter(row => !q || row.product.haystack.includes(q));
 }
@@ -1530,7 +1550,10 @@ function matchesReportFilter(row, filter) {
   if (filter === 'in_stock') return row.inStockByRule;
   if (filter === 'out_of_stock') return !row.inStockByRule;
   if (filter === 'low_1_9') return row.total > 0 && !row.inStockByRule;
-  if (filter === 'saved_by_misa') return row.savedByMisa;
+  if (filter === 'has_dn') return row.daNang > 0;
+  if (filter === 'has_bd') return row.bd > 0;
+  if (filter === 'saved_by_dn') return row.savedByDn;
+  if (filter === 'misa_lag') return row.misaLag;
   if (filter === 'mismatch') return row.mismatch;
   return true;
 }
@@ -1542,23 +1565,24 @@ function renderStockReport() {
       product: p,
       ...st,
       mismatch: p.visible && p.sellState !== st.ruleState,
-      savedByMisa: st.inStockByRule && st.bd < st.threshold && st.misa > 0,
+      savedByDn: st.inStockByRule && st.bd < st.threshold && st.daNang > 0,
     };
   });
   const okRows = allRows.filter(r => r.inStockByRule);
   const lowRows = allRows.filter(r => !r.inStockByRule);
   const low1to9 = lowRows.filter(r => r.total > 0).length;
-  const sumMisa = allRows.reduce((s, r) => s + r.misa, 0);
+  const sumDaNang = allRows.reduce((s, r) => s + r.daNang, 0);
   const sumBd = allRows.reduce((s, r) => s + r.bd, 0);
-  const savedRows = allRows.filter(r => r.savedByMisa);
+  const sumTotal = allRows.reduce((s, r) => s + r.total, 0);
+  const savedRows = allRows.filter(r => r.savedByDn);
   const mismatchRows = allRows.filter(r => r.mismatch);
 
   $('reportKpis').innerHTML = [
-    {label: `Đủ hàng (Tổng ≥ ${state.minTotalStock})`, value: okRows.length, sub: `Tổng ${(sumMisa + sumBd).toLocaleString('vi-VN')} ĐV`, cls: 'kpi-green', filter: 'in_stock'},
+    {label: `Đủ hàng (Tổng ≥ ${state.minTotalStock})`, value: okRows.length, sub: `Tổng 2 kho: ${sumTotal.toLocaleString('vi-VN')} ĐV`, cls: 'kpi-green', filter: 'in_stock'},
     {label: `Hết hàng (Tổng < ${state.minTotalStock})`, value: lowRows.length, sub: `${low1to9} mã tồn 1–${state.minTotalStock - 1} · ${lowRows.length - low1to9} mã = 0`, cls: 'kpi-amber', filter: 'out_of_stock'},
-    {label: 'Tổng tồn MISA (SP web)', value: sumMisa, sub: `Cập nhật: ${state.misaUpdatedAt || '…'}`, cls: 'kpi-blue', filter: 'all'},
-    {label: 'Tổng tồn BD (Thuocsi MN)', value: sumBd, sub: `${Object.keys(state.bdStocks).length} mã đối chiếu`, cls: 'kpi-brand', filter: 'all'},
-    {label: 'Còn hàng nhờ MISA', value: savedRows.length, sub: `BD < ${state.minTotalStock} nhưng MISA bù đủ`, cls: '', filter: 'saved_by_misa'},
+    {label: 'Kho Đà Nẵng (MISA − BD)', value: sumDaNang, sub: `${allRows.filter(r => r.daNang > 0).length} mã còn hàng tại ĐN`, cls: 'kpi-blue', filter: 'has_dn'},
+    {label: 'Kho BD (Sàn Miền Nam)', value: sumBd, sub: `${allRows.filter(r => r.bd > 0).length} mã còn hàng tại BD`, cls: 'kpi-brand', filter: 'has_bd'},
+    {label: 'Còn hàng nhờ Kho ĐN', value: savedRows.length, sub: `BD < ${state.minTotalStock} nhưng Kho ĐN bù đủ`, cls: '', filter: 'saved_by_dn'},
   ].map(k => `
     <button type="button" class="kpi-card ${k.cls}" data-report-filter="${k.filter}">
       <span class="kpi-label">${esc(k.label)}</span>
@@ -1579,7 +1603,10 @@ function renderStockReport() {
     ['in_stock', `Còn hàng (≥ ${state.minTotalStock})`],
     ['out_of_stock', `Hết hàng (< ${state.minTotalStock})`],
     ['low_1_9', `Cận ngưỡng (1–${state.minTotalStock - 1})`],
-    ['saved_by_misa', 'Còn hàng nhờ MISA'],
+    ['has_dn', 'Có hàng Kho ĐN'],
+    ['has_bd', 'Có hàng Kho BD'],
+    ['saved_by_dn', 'Còn nhờ Kho ĐN'],
+    ['misa_lag', 'Lệch MISA < BD'],
     ['mismatch', 'Lệch web ≠ Rule'],
   ];
   $('reportFilterPills').innerHTML = pills.map(([id, label]) => {
@@ -1594,10 +1621,11 @@ function renderStockReport() {
   const filtered = searched.filter(r => matchesReportFilter(r, state.reportFilter));
   filtered.sort((a, b) => {
     if (state.reportSort === 'total_asc') return a.total - b.total || a.product.name.localeCompare(b.product.name, 'vi');
+    if (state.reportSort === 'danang_desc') return b.daNang - a.daNang || b.total - a.total;
     if (state.reportSort === 'misa_desc') return b.misa - a.misa || b.total - a.total;
     if (state.reportSort === 'bd_desc') return b.bd - a.bd || b.total - a.total;
     if (state.reportSort === 'name_asc') return a.product.name.localeCompare(b.product.name, 'vi');
-    return b.total - a.total || b.misa - a.misa;
+    return b.total - a.total || b.daNang - a.daNang;
   });
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / state.reportPageSize));
@@ -1607,7 +1635,7 @@ function renderStockReport() {
 
   const tbody = $('reportTableBody');
   if (!pageItems.length) {
-    tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><strong>Không có sản phẩm nào khớp bộ lọc báo cáo</strong>Thử đổi từ khóa hoặc chọn bộ lọc khác.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><strong>Không có sản phẩm nào khớp bộ lọc báo cáo</strong>Thử đổi từ khóa hoặc chọn bộ lọc khác.</div></td></tr>';
   } else {
     tbody.innerHTML = pageItems.map((row, idx) => {
       const p = row.product;
@@ -1633,6 +1661,7 @@ function renderStockReport() {
           </div>
         </td>
         <td class="num-cell ${row.misa > 0 ? 'is-misa' : 'is-zero'}">${row.misa.toLocaleString('vi-VN')}</td>
+        <td class="num-cell ${row.daNang > 0 ? 'is-dn' : 'is-zero'}" title="MISA (${row.misa}) − BD (${row.bd})">${row.daNang.toLocaleString('vi-VN')}${row.misaLag ? '<div class="muted-sm" style="color:#b91c1c">MISA &lt; BD</div>' : ''}</td>
         <td class="num-cell ${row.bd > 0 ? 'is-bd' : 'is-zero'}">${row.bd.toLocaleString('vi-VN')}</td>
         <td>${stockComboHtml(p, {showBar: true})}</td>
         <td>${rulePill}</td>
@@ -1648,6 +1677,102 @@ function renderStockReport() {
   $('reportPageIndicator').textContent = `${state.reportPage} / ${totalPages}`;
   $('prevReportPage').disabled = state.reportPage <= 1;
   $('nextReportPage').disabled = state.reportPage >= totalPages;
+}
+
+// ============================================================
+// VIEW 5C: PHARMA BRAND ADVERTISING BANNERS
+// ============================================================
+function resetBannerForm() {
+  $('bnEditIdx').value = '-1';
+  $('bannerEditorHeading').textContent = 'Thêm banner quảng cáo hãng dược';
+  $('bnApplyItemBtn').textContent = 'Thêm vào danh sách banner';
+  $('bannerEditorForm').reset();
+  $('bnActive').checked = true;
+  $('bnTheme').value = 'teal';
+  $('bnLinkType').value = 'brand';
+  $('bnClearImage').hidden = true;
+  $('bnUploadStatus').textContent = '';
+}
+
+function loadBannerIntoForm(idx) {
+  const b = state.banners[idx];
+  if (!b) return;
+  $('bnEditIdx').value = String(idx);
+  $('bannerEditorHeading').textContent = `Chỉnh sửa banner #${idx + 1}`;
+  $('bnApplyItemBtn').textContent = 'Cập nhật banner này';
+  $('bnBrand').value = b.brand || '';
+  $('bnBadge').value = b.badge || '';
+  $('bnTitle').value = b.title || '';
+  $('bnSubtitle').value = b.subtitle || '';
+  $('bnCtaText').value = b.ctaText || '';
+  $('bnTheme').value = b.theme || 'teal';
+  $('bnLinkType').value = b.linkType || 'brand';
+  $('bnLinkValue').value = b.linkValue || '';
+  $('bnImageUrl').value = b.image || '';
+  $('bnClearImage').hidden = !b.image;
+  $('bnActive').checked = b.active !== false;
+  $('bnUploadStatus').textContent = '';
+  $('bannerEditorCard').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+
+function renderBannersView() {
+  $('bannerListCount').textContent = state.banners.length;
+  $('bannerSavedMeta').textContent = state.bannersDirty
+    ? '● Có thay đổi chưa xuất bản'
+    : (state.bannersUpdatedAt ? `Xuất bản: ${formatDateTime(state.bannersUpdatedAt)}` : 'Đang dùng banner mặc định');
+  const box = $('bannerListContainer');
+  if (!state.banners.length) {
+    box.innerHTML = `<div class="empty-state"><strong>Chưa có banner tùy chỉnh</strong>Website <strong>antinpharma.vn</strong> hiện đang tự hiển thị dải quảng cáo mặc định cho các hãng dược nổi bật (Domesco, DHG Pharma, Traphaco, Mega We Care &amp; nút đặt quảng cáo).<br>Hãy tạo banner riêng ở khung bên phải rồi bấm <strong>Lưu &amp; Xuất bản lên web</strong>!</div>`;
+    return;
+  }
+  box.innerHTML = state.banners.map((b, idx) => {
+    const imgUrl = resolveImgUrl(b.image);
+    const linkDesc = b.linkType === 'zalo' ? 'Mở Zalo OA'
+      : b.linkType === 'url' ? (b.linkValue || 'Link ngoài')
+      : b.linkType === 'category' ? `Danh mục: ${b.linkValue}`
+      : `Hãng: ${b.linkValue || b.brand || '—'}`;
+    return `<div class="banner-row-card ${b.active === false ? 'is-paused' : ''}">
+      <div class="banner-mini-preview theme-${esc(b.theme || 'teal')}">
+        ${imgUrl ? `<img src="${esc(imgUrl)}" alt="">` : ''}
+        <small>${esc(b.badge || b.brand || 'QUẢNG CÁO HÃNG DƯỢC')}</small>
+        <strong>${esc(b.title || b.brand || '(Banner hình ảnh)')}</strong>
+        <span>${esc(b.subtitle || linkDesc)}</span>
+      </div>
+      <div class="banner-row-foot">
+        <div class="prod-meta">
+          <span class="pill ${b.active === false ? 'pill-slate' : 'pill-green'}">${b.active === false ? 'Đang ẩn' : 'Đang chạy'}</span>
+          <span>Đích: <strong>${esc(linkDesc)}</strong></span>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-bn-move="${idx}" data-bn-dir="-1" ${idx === 0 ? 'disabled' : ''} title="Đưa lên">↑</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-bn-move="${idx}" data-bn-dir="1" ${idx === state.banners.length - 1 ? 'disabled' : ''} title="Đưa xuống">↓</button>
+          <button type="button" class="btn btn-outline btn-sm" data-bn-toggle="${idx}">${b.active === false ? 'Bật' : 'Ẩn'}</button>
+          <button type="button" class="btn btn-outline btn-sm" data-bn-edit="${idx}">Sửa</button>
+          <button type="button" class="btn btn-danger-outline btn-sm" data-bn-del="${idx}">Xóa</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function saveBannersToServer() {
+  const btn = $('saveBannersBtn');
+  btn.disabled = true;
+  try {
+    const res = await apiPost('/seller/banners/save', {banners: state.banners});
+    state.banners = res.banners || [];
+    state.bannersUpdatedAt = res.bannersUpdatedAt || null;
+    state.overlayVersion = res.overlayVersion;
+    state.overlayUpdatedAt = res.overlayUpdatedAt;
+    state.bannersDirty = false;
+    updateSidebarBadges();
+    renderBannersView();
+    toast(`Đã xuất bản ${state.banners.length} banner quảng cáo hãng dược lên antinpharma.vn!`);
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ============================================================
@@ -1966,6 +2091,41 @@ function bindEvents() {
       return;
     }
 
+    const bnMove = e.target.closest('[data-bn-move]');
+    if (bnMove) {
+      const idx = Number(bnMove.dataset.bnMove), dir = Number(bnMove.dataset.bnDir);
+      const next = idx + dir;
+      if (next >= 0 && next < state.banners.length) {
+        [state.banners[idx], state.banners[next]] = [state.banners[next], state.banners[idx]];
+        state.bannersDirty = true;
+        renderBannersView();
+      }
+      return;
+    }
+    const bnToggle = e.target.closest('[data-bn-toggle]');
+    if (bnToggle) {
+      const idx = Number(bnToggle.dataset.bnToggle);
+      if (state.banners[idx]) {
+        state.banners[idx].active = state.banners[idx].active === false;
+        state.bannersDirty = true;
+        updateSidebarBadges();
+        renderBannersView();
+      }
+      return;
+    }
+    const bnEdit = e.target.closest('[data-bn-edit]');
+    if (bnEdit) { loadBannerIntoForm(Number(bnEdit.dataset.bnEdit)); return; }
+    const bnDel = e.target.closest('[data-bn-del]');
+    if (bnDel) {
+      const idx = Number(bnDel.dataset.bnDel);
+      state.banners.splice(idx, 1);
+      state.bannersDirty = true;
+      resetBannerForm();
+      updateSidebarBadges();
+      renderBannersView();
+      return;
+    }
+
     const delDraftBtn = e.target.closest('[data-delete-draft]');
     if (delDraftBtn) {
       const draftId = delDraftBtn.dataset.deleteDraft;
@@ -2148,17 +2308,17 @@ function bindEvents() {
     }
     const rows = state.products.filter(p => matchesBaseFilters(p) && matchesStatusTab(p, state.statusTab)).map(p => {
       const st = getStockInfo(p.productId);
-      return {...p, misaStock: st.misa, bdStock: st.bd, totalStock: st.total};
+      return {...p, misaStock: st.misa, daNangStock: st.daNang, bdStock: st.bd, totalStock: st.total};
     });
     const csv = exportProductsToCsv(rows);
     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `antin-bao-cao-ton-tong-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `antin-bao-cao-ton-2-kho-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`Đã xuất ${rows.length} sản phẩm kèm tồn MISA + BD ra file CSV.`);
+    toast(`Đã xuất ${rows.length} sản phẩm kèm tồn Kho Đà Nẵng & Kho BD ra file CSV.`);
   });
 
   // Stock report view events
@@ -2173,22 +2333,22 @@ function bindEvents() {
   });
   $('reportExportCsvBtn').addEventListener('click', () => {
     const rows = buildStockReportRows().filter(r => matchesReportFilter(r, state.reportFilter)).map(r => ({
-      ...r.product, misaStock: r.misa, bdStock: r.bd, totalStock: r.total,
+      ...r.product, misaStock: r.misa, daNangStock: r.daNang, bdStock: r.bd, totalStock: r.total,
     }));
     const csv = exportProductsToCsv(rows);
     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `antin-bao-cao-ton-tong-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `antin-bao-cao-ton-2-kho-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`Đã xuất báo cáo tồn tổng (${rows.length} sản phẩm).`);
+    toast(`Đã xuất báo cáo tồn 2 kho (${rows.length} sản phẩm).`);
   });
   $('reportApplyRuleBtn').addEventListener('click', async () => {
     const mismatched = getRuleMismatchedProducts();
     if (!mismatched.length) { toast('Tất cả sản phẩm đã khớp quy tắc tồn kho.'); return; }
-    const ok = confirm(`Cập nhật trạng thái Còn hàng / Hết hàng theo quy tắc (MISA + BD < ${state.minTotalStock} ⇒ Hết hàng) cho ${mismatched.length} sản phẩm lên antinpharma.vn?`);
+    const ok = confirm(`Cập nhật trạng thái Còn hàng / Hết hàng theo quy tắc 2 kho (Kho Đà Nẵng + Kho BD < ${state.minTotalStock} ⇒ Hết hàng) cho ${mismatched.length} sản phẩm lên antinpharma.vn?`);
     if (!ok) return;
     const btn = $('reportApplyRuleBtn');
     btn.disabled = true;
@@ -2214,12 +2374,72 @@ function bindEvents() {
       }
       rebuildProducts();
       renderStockReport();
-      toast(`Đã đồng bộ trạng thái cho ${done} sản phẩm theo Rule MISA + BD (< ${state.minTotalStock})!`);
+      toast(`Đã đồng bộ trạng thái cho ${done} sản phẩm theo Rule tồn 2 kho (< ${state.minTotalStock})!`);
     } catch (err) {
       toast(err.message, 'err');
     } finally {
       btn.disabled = false;
     }
+  });
+
+  // Pharma brand banner manager events
+  $('addBannerBtn').addEventListener('click', () => { resetBannerForm(); $('bnBrand').focus(); });
+  $('resetBannerFormBtn').addEventListener('click', resetBannerForm);
+  $('saveBannersBtn').addEventListener('click', () => void saveBannersToServer());
+  $('bnImageUrl').addEventListener('input', e => { $('bnClearImage').hidden = !e.target.value.trim(); });
+  $('bnClearImage').addEventListener('click', () => { $('bnImageUrl').value = ''; $('bnClearImage').hidden = true; $('bnUploadStatus').textContent = ''; });
+  $('bnImageFile').addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    $('bnUploadStatus').textContent = 'Đang tối ưu & tải ảnh banner…';
+    try {
+      const {dataUrl, size} = await compressImageFile(file);
+      const res = await apiPost('/seller/media/upload', {dataBase64: dataUrl, filename: file.name});
+      $('bnImageUrl').value = res.path || res.url;
+      $('bnClearImage').hidden = false;
+      $('bnUploadStatus').textContent = `✓ Đã tải lên (${Math.round((res.size || size) / 1024)} KB)`;
+      toast('Đã tải ảnh banner lên máy chủ An Tín.');
+    } catch (err) {
+      $('bnUploadStatus').textContent = '';
+      toast(err.message, 'err');
+    }
+  });
+  $('bannerEditorForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const editIdx = Number($('bnEditIdx').value);
+    const brand = $('bnBrand').value.trim();
+    const title = $('bnTitle').value.trim();
+    const image = $('bnImageUrl').value.trim();
+    const linkType = $('bnLinkType').value;
+    const linkValue = $('bnLinkValue').value.trim() || (linkType === 'brand' ? brand : '');
+    if (!title && !image) { toast('Vui lòng nhập tiêu đề hoặc chọn ảnh banner.', 'err'); return; }
+    if (linkType === 'url' && !/^https:\/\//i.test(linkValue)) { toast('Đường dẫn đích phải bắt đầu bằng https://', 'err'); return; }
+    const entry = {
+      id: (editIdx >= 0 && state.banners[editIdx]?.id) ? state.banners[editIdx].id : ('bn-' + Date.now().toString(36)),
+      active: $('bnActive').checked,
+      badge: $('bnBadge').value.trim(),
+      brand,
+      title,
+      subtitle: $('bnSubtitle').value.trim(),
+      ctaText: $('bnCtaText').value.trim() || (brand ? `Xem sản phẩm ${brand} →` : 'Xem ngay →'),
+      linkType,
+      linkValue: linkType === 'zalo' ? '' : linkValue,
+      theme: $('bnTheme').value || 'teal',
+      image,
+    };
+    if (editIdx >= 0 && editIdx < state.banners.length) {
+      state.banners[editIdx] = entry;
+      toast('Đã cập nhật banner trong danh sách — bấm "Lưu & Xuất bản lên web" để áp dụng.');
+    } else {
+      if (state.banners.length >= 12) { toast('Tối đa 12 banner quảng cáo.', 'err'); return; }
+      state.banners.push(entry);
+      toast('Đã thêm banner vào danh sách — bấm "Lưu & Xuất bản lên web" để áp dụng.');
+    }
+    state.bannersDirty = true;
+    resetBannerForm();
+    updateSidebarBadges();
+    renderBannersView();
   });
 
   // Editor interactions

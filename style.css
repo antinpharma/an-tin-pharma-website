@@ -2244,8 +2244,351 @@ body.has-cart .floating-zalo{bottom:96px}
   .brand span{display:none}
 }
 
+/* ==========================================================================
+   Pharma Brand Advertising Banner Strip & Featured Brand Rail
+   ========================================================================== */
+.brand-ads-strip{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  margin-bottom:18px;
+}
+.ad-carousel{
+  position:relative;
+  border-radius:16px;
+  overflow:hidden;
+  box-shadow:var(--shadow-card);
+  border:1px solid #cce7e2;
+  background:var(--teal-900);
+}
+.ad-viewport{overflow:hidden;width:100%}
+.ad-slides{
+  display:flex;
+  transition:transform .48s cubic-bezier(.22,1,.36,1);
+  will-change:transform;
+}
+.ad-slide{
+  flex:0 0 100%;
+  min-width:100%;
+  position:relative;
+  min-height:158px;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 260px;
+  gap:20px;
+  align-items:center;
+  padding:22px 54px;
+  color:#fff;
+  overflow:hidden;
+}
+.ad-slide::before{
+  content:'';
+  position:absolute;
+  inset:0;
+  background:radial-gradient(circle at 86% 24%,rgba(255,255,255,.16),transparent 46%),radial-gradient(circle at 14% 92%,rgba(255,255,255,.10),transparent 42%);
+  pointer-events:none;
+}
+.ad-slide.theme-teal{background:linear-gradient(125deg,#073d38 0%,#00776e 56%,#00a896 100%)}
+.ad-slide.theme-navy{background:linear-gradient(125deg,#0f172a 0%,#1e3a5f 58%,#0d9488 100%)}
+.ad-slide.theme-emerald{background:linear-gradient(125deg,#064e3b 0%,#047857 58%,#10b981 100%)}
+.ad-slide.theme-amber{background:linear-gradient(125deg,#7c2d12 0%,#c2410c 58%,#ea580c 100%)}
+.ad-slide.theme-rose{background:linear-gradient(125deg,#4c0519 0%,#9f1239 58%,#e11d48 100%)}
+.ad-slide.has-image{
+  display:flex;
+  align-items:flex-end;
+  min-height:190px;
+  padding:20px 54px;
+  background:#0b4f4a;
+}
+.ad-slide-bg{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  z-index:0;
+}
+.ad-slide.has-image::after{
+  content:'';
+  position:absolute;
+  inset:0;
+  background:linear-gradient(90deg,rgba(7,30,28,.82) 0%,rgba(7,30,28,.45) 55%,rgba(7,30,28,.12) 100%);
+  z-index:1;
+  pointer-events:none;
+}
+.ad-slide.has-image.image-only::after{background:none}
+.ad-slide-content{
+  position:relative;
+  z-index:2;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:8px;
+  max-width:740px;
+}
+.ad-slide-kicker{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:3px 10px;
+  border-radius:999px;
+  background:rgba(255,255,255,.16);
+  border:1px solid rgba(255,255,255,.26);
+  font-size:10.5px;
+  font-weight:700;
+  letter-spacing:.09em;
+  text-transform:uppercase;
+  color:#f0fdfa;
+}
+.ad-slide-title{
+  margin:0;
+  font-size:23px;
+  line-height:1.22;
+  font-weight:800;
+  letter-spacing:-.02em;
+  color:#fff;
+}
+.ad-slide-sub{
+  margin:0;
+  font-size:13.5px;
+  line-height:1.45;
+  color:rgba(255,255,255,.9);
+}
+.ad-slide-cta{
+  margin-top:4px;
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  border:0;
+  border-radius:999px;
+  background:#fff;
+  color:var(--teal-900);
+  padding:8px 16px;
+  font-size:12.5px;
+  font-weight:800;
+  cursor:pointer;
+  box-shadow:0 6px 16px rgba(0,0,0,.16);
+  transition:transform .15s,background .15s;
+}
+.ad-slide-cta:hover{background:#f0fdfa;transform:translateY(-1px)}
+.ad-slide-badge-card{
+  position:relative;
+  z-index:2;
+  background:rgba(255,255,255,.13);
+  border:1px solid rgba(255,255,255,.24);
+  backdrop-filter:blur(8px);
+  border-radius:14px;
+  padding:16px 18px;
+  text-align:center;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.ad-brand-mono{
+  width:46px;
+  height:46px;
+  border-radius:12px;
+  background:#fff;
+  color:var(--teal-800);
+  font-size:17px;
+  font-weight:800;
+  margin:0 auto 4px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-shadow:0 4px 12px rgba(0,0,0,.15);
+}
+.ad-slide-badge-card strong{font-size:16px;font-weight:800;color:#fff;line-height:1.25}
+.ad-slide-badge-card span{font-size:12px;color:rgba(255,255,255,.86);font-weight:600}
+
+.ad-nav-btn{
+  position:absolute;
+  top:50%;
+  transform:translateY(-50%);
+  z-index:4;
+  width:34px;
+  height:34px;
+  border:1px solid rgba(255,255,255,.32);
+  border-radius:50%;
+  background:rgba(7,35,32,.46);
+  color:#fff;
+  font-size:21px;
+  line-height:1;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  backdrop-filter:blur(4px);
+  transition:background .15s;
+}
+.ad-nav-btn:hover{background:rgba(7,35,32,.78)}
+.ad-prev{left:12px}
+.ad-next{right:12px}
+.ad-dots{
+  position:absolute;
+  left:50%;
+  bottom:10px;
+  transform:translateX(-50%);
+  z-index:4;
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+.ad-dot{
+  width:8px;
+  height:8px;
+  border-radius:999px;
+  border:0;
+  padding:0;
+  background:rgba(255,255,255,.45);
+  cursor:pointer;
+  transition:width .2s,background .2s;
+}
+.ad-dot[aria-selected="true"]{width:22px;background:#fff}
+
+/* Featured Pharma Brands Strip */
+.brand-rail{
+  background:var(--surface);
+  border:1px solid #d7ece8;
+  border-radius:14px;
+  padding:10px 14px;
+  box-shadow:var(--shadow-card);
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.brand-rail-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+}
+.brand-rail-label{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:11.5px;
+  font-weight:800;
+  text-transform:uppercase;
+  letter-spacing:.08em;
+  color:var(--teal-700);
+}
+.brand-rail-cta{
+  font-size:12px;
+  font-weight:700;
+  color:var(--teal-700);
+  white-space:nowrap;
+}
+.brand-rail-cta:hover{text-decoration:underline}
+.brand-rail-list{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  overflow-x:auto;
+  padding-bottom:2px;
+  scrollbar-width:thin;
+  -webkit-overflow-scrolling:touch;
+}
+.brand-rail-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  flex-shrink:0;
+  padding:6px 11px 6px 7px;
+  border:1px solid var(--border);
+  border-radius:10px;
+  background:var(--surface-soft);
+  color:var(--ink-800);
+  font-size:12.5px;
+  font-weight:650;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:all .15s;
+}
+.brand-rail-pill:hover{background:var(--teal-50);border-color:var(--teal-500);color:var(--teal-700)}
+.brand-rail-pill.active{background:var(--teal-700);border-color:var(--teal-700);color:#fff}
+.brand-rail-mono{
+  width:24px;
+  height:24px;
+  border-radius:7px;
+  background:var(--teal-50);
+  color:var(--teal-700);
+  border:1px solid #cce7e2;
+  font-size:10.5px;
+  font-weight:800;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+}
+.brand-rail-pill.active .brand-rail-mono{background:rgba(255,255,255,.2);border-color:transparent;color:#fff}
+.brand-rail-cnt{font-size:11px;color:var(--ink-500);font-weight:600}
+.brand-rail-pill.active .brand-rail-cnt{color:rgba(255,255,255,.86)}
+
+/* ==========================================================================
+   2-Warehouse Status Display (Kho Đà Nẵng & Kho BD)
+   ========================================================================== */
+.wh-row{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+}
+.wh-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 7px;
+  border-radius:999px;
+  font-size:10.5px;
+  font-weight:650;
+  line-height:1.4;
+  white-space:nowrap;
+}
+.wh-pill.is-in{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.wh-pill.is-out{background:#f8fafc;color:#94a3b8;border:1px solid #e2e8f0;text-decoration:line-through}
+.wh-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.wh-pill.is-in .wh-dot,.wh-chip.is-in .wh-dot{background:#10b981}
+.wh-pill.is-out .wh-dot,.wh-chip.is-out .wh-dot{background:#cbd5e1}
+
+.wh-status-grid{display:flex;flex-wrap:wrap;gap:8px}
+.wh-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:6px 11px;
+  border-radius:9px;
+  font-size:12.5px;
+  font-weight:500;
+}
+.wh-chip.is-in{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0}
+.wh-chip.is-out{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
+.wh-chip.is-out .wh-dot{background:#ef4444}
+
+@media(max-width:860px){
+  .ad-slide{grid-template-columns:1fr;padding:18px 44px 30px;min-height:146px}
+  .ad-slide-badge-card{display:none}
+  .ad-slide-title{font-size:19px}
+}
+@media(max-width:640px){
+  .brand-ads-strip{margin-bottom:14px;gap:8px}
+  .ad-carousel{border-radius:13px}
+  .ad-slide{padding:15px 38px 28px;min-height:136px}
+  .ad-slide.has-image{min-height:146px;padding:14px 38px 28px}
+  .ad-slide-title{font-size:16.5px}
+  .ad-slide-sub{font-size:12px}
+  .ad-slide-cta{padding:6px 13px;font-size:11.5px}
+  .ad-nav-btn{width:28px;height:28px;font-size:17px}
+  .ad-prev{left:6px}
+  .ad-next{right:6px}
+  .brand-rail{padding:8px 10px}
+  .brand-rail-pill{padding:5px 9px 5px 6px;font-size:11.5px;gap:6px}
+  .brand-rail-mono{width:20px;height:20px;font-size:9.5px}
+  .wh-pill{font-size:9.5px;padding:1.5px 5.5px}
+}
+
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   .promo-track{animation:none}
+  .ad-slides{transition:none}
   .card:hover .product-img img{transform:none}
 }

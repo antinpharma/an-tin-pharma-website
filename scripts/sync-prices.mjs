@@ -173,8 +173,18 @@ export function applyCombinedStockRule(products, dataSanValues, checkValues, mis
     const bd = bdMap.has(id) ? bdMap.get(id) : 0;
     const misa = misaMap.has(id) ? misaMap.get(id) : 0;
     bdStocks[id] = bd;
-    const total = misa + bd;
-    return { ...product, availability: total < threshold ? 'out_of_stock' : 'in_stock' };
+    // Actual Da Nang warehouse stock = MISA book total minus BD (Thuocsi Miền Nam) stock.
+    const daNang = Math.max(0, misa - bd);
+    const total = daNang + bd;
+    const available = total >= threshold;
+    return {
+      ...product,
+      availability: available ? 'in_stock' : 'out_of_stock',
+      warehouses: {
+        dn: available && daNang > 0 ? 'in_stock' : 'out_of_stock',
+        bd: available && bd > 0 ? 'in_stock' : 'out_of_stock',
+      },
+    };
   });
   return { products: updated, bdStocks };
 }

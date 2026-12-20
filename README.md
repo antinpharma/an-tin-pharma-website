@@ -6,12 +6,12 @@ Website: https://antinpharma.vn/
 Repository: `antinpharma/an-tin-pharma-website`.
 
 ## Chức năng hiện có
-- Responsive desktop / tablet / mobile
-- Tìm kiếm theo tên sản phẩm, hoạt chất, quy cách
-- Lọc danh mục
-- Card sản phẩm
-- Nút liên hệ Zalo / Facebook
-- Sẵn sàng deploy bằng GitHub Pages
+- Giao diện nhà thuốc B2B tối ưu desktop / tablet / mobile (font Be Vietnam Pro, Mega Menu 2 khung, bộ lọc sidebar & ngăn kéo mobile)
+- Dải banner quảng cáo cho các hãng dược & thanh thương hiệu nổi bật (quản trị realtime từ Seller Center qua `/seller/banners/save`)
+- Hiển thị trạng thái 2 kho (**Kho Đà Nẵng** = `MISA − BD` và **Kho BD**) cùng bộ lọc theo kho; số lượng chi tiết hiển thị bảo mật trong Seller Center (`sellercenter.antinpharma.vn`)
+- Tìm kiếm nhanh có gợi ý trực tiếp theo tên sản phẩm, hoạt chất, hãng, quy cách & xem nhanh chi tiết thuốc
+- Ẩn giá bán phía server (đăng nhập SĐT/Email để xem giá), giỏ hàng & gửi yêu cầu đặt hàng qua Zalo Bot / Facebook
+- Sẵn sàng deploy bằng GitHub Pages & Cloudflare Workers/Pages
 
 ## Duyệt theo nhóm và chuyên khoa
 

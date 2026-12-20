@@ -449,3 +449,64 @@ test('POST /admin/prices stores private bdStocks for /seller/bootstrap without l
   }), env)).json();
   assert.equal(custPricesJson.bdStocks, undefined);
 });
+
+test('pharma brand banners save with validation and expose only active banners via public overlay', async () => {
+  const st = makeStorage();
+  const {env} = makeEnv(st);
+
+  // Requires admin auth
+  assert.equal((await sellerPost(env, '/seller/banners/save', {banners: []})).status, 401);
+
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+
+  // Reject unsafe javascript: URL
+  const badUrl = await sellerPost(env, '/seller/banners/save', {
+    banners: [{title: 'Bad link', linkType: 'url', linkValue: 'javascript:alert(1)'}],
+  }, token);
+  assert.equal(badUrl.status, 400);
+
+  // Save 1 active banner (with /media/ image) + 1 inactive banner
+  const saveRes = await sellerPost(env, '/seller/banners/save', {
+    banners: [
+      {
+        id: 'domesco-q4',
+        active: true,
+        badge: 'ĐỐI TÁC CHÍNH HÃNG',
+        brand: 'Domesco',
+        title: 'Danh mục Domesco chuẩn GMP-WHO',
+        subtitle: '96 sản phẩm phân phối chính hãng tại An Tín Pharma',
+        ctaText: 'Xem sản phẩm Domesco',
+        linkType: 'brand',
+        linkValue: 'Domesco',
+        theme: 'teal',
+        image: '/media/abcdef0123456789abcdef01.webp',
+      },
+      {
+        id: 'paused-banner',
+        active: false,
+        brand: 'DHG Pharma',
+        title: 'Chiến dịch tạm ẩn',
+        linkType: 'brand',
+        linkValue: 'DHG Pharma',
+      },
+    ],
+  }, token);
+  assert.equal(saveRes.status, 200);
+  const saved = await saveRes.json();
+  assert.equal(saved.ok, true);
+  assert.equal(saved.banners.length, 2);
+
+  // Bootstrap returns all banners (active + paused) for Seller Center
+  const boot = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: false}, token)).json();
+  assert.equal(boot.banners.length, 2);
+
+  // Public overlay returns ONLY active banners with resolved workerOrigin image URL
+  const overlay = await (await worker.fetch(new Request('https://worker.test/catalog/overlay', {
+    method: 'GET',
+    headers: {Origin: 'https://antinpharma.vn'},
+  }), env)).json();
+  assert.equal(overlay.ok, true);
+  assert.equal(overlay.banners.length, 1);
+  assert.equal(overlay.banners[0].id, 'domesco-q4');
+  assert.equal(overlay.banners[0].image, 'https://worker.test/media/abcdef0123456789abcdef01.webp');
+});
