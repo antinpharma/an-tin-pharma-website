@@ -1,0 +1,21 @@
+{
+  "name": "antin-website",
+  "main": "website.mjs",
+  "compatibility_date": "2026-12-20",
+  "account_id": "d7c35715d5034b094edd71e3699b0800",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "../_site",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": ["/index.html"]
+  }
+}

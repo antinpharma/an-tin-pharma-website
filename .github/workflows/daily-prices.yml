@@ -94,11 +94,7 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - name: Prepare public website files
         if: steps.catalogue.outputs.publish == 'true'
-        run: |
-          mkdir _site
-          cp index.html app.js accounts.js customer-tools.js config.js catalogue.js product-groups.js product-departments.js style.css logo.svg .nojekyll CNAME robots.txt sitemap.xml _site/
-          cp -R images _site/images
-          cp -R data _site/data
+        run: node scripts/build-site.mjs
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: steps.catalogue.outputs.publish == 'true'
         with:
@@ -110,6 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -117,9 +114,27 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       # A GITHUB_TOKEN commit does not trigger another Pages build, so deploy here.
-      - name: Deploy website
+      - name: Deploy website to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+      - name: Checkout repository for Cloudflare Workers deploy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Deploy website to Cloudflare Workers (Static Assets)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not configured; skipped Cloudflare Workers deploy."
+            exit 0
+          fi
+          node scripts/build-site.mjs --cloudflare
+          npx --yes wrangler@4.176.0 deploy -c workers/wrangler-website.jsonc
 
   verify:
     needs: [sync, deploy]
