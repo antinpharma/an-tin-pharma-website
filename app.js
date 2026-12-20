@@ -755,6 +755,96 @@ function startAdAutoplay(){
   if(slides.length<=1) return;
   adAutoTimer=setInterval(()=>setAdSlide(activeAdIndex+1),5500);
 }
+function normalizeLookupKey(text){
+  return stripAccents(String(text||'')).toLowerCase().replace(/\s*&\s*/g,' & ').replace(/\s+/g,' ').trim();
+}
+function compactLookupKey(text){
+  return stripAccents(String(text||'')).toLowerCase().replace(/[^a-z0-9]+/g,'');
+}
+function resolveBrandName(raw){
+  const norm=normalizeLookupKey(raw);
+  if(!norm) return '';
+  const brands=[...new Set(visibleProducts().map(p=>p.brand).filter(Boolean))];
+  const exact=brands.find(b=>normalizeLookupKey(b)===norm);
+  if(exact) return exact;
+  const compact=compactLookupKey(raw);
+  if(compact){
+    const byCompact=brands.find(b=>compactLookupKey(b)===compact);
+    if(byCompact) return byCompact;
+  }
+  return '';
+}
+function resolveCategoryName(raw){
+  const norm=normalizeLookupKey(raw);
+  if(!norm) return '';
+  return categories.find(c=>c!=='Tất cả' && normalizeLookupKey(c)===norm) || '';
+}
+function applyBannerAction(type,val,fallbackBrand=''){
+  const targetVal=String(val||'').trim();
+  const brandHint=String(fallbackBrand||'').trim();
+  if(type==='url' && /^https:\/\//i.test(targetVal)){
+    window.open(targetVal,'_blank','noopener,noreferrer');
+    return;
+  }
+  if(type==='zalo'){
+    if(CONFIG.ZALO_URL) window.open(CONFIG.ZALO_URL,'_blank','noopener,noreferrer');
+    return;
+  }
+  const resetCompetingFilters=(keepSearch=false)=>{
+    activeGroup='all';
+    activeDepartment='all';
+    activeWarehouse='all';
+    inStockOnly=false;
+    savedOnly=false;
+    if(!keepSearch){
+      document.getElementById('searchInput').value='';
+      document.getElementById('searchClear').hidden=true;
+      hideSearchSuggest();
+    }
+    closeFilterMenu();
+    closeMobileNav();
+  };
+  const applyBrand=(matchedBrand)=>{
+    resetCompetingFilters(false);
+    activeCategory='Tất cả';
+    activeBrand=matchedBrand;
+    renderCategories();
+    renderProducts();
+    revealSearchResults();
+  };
+  const applyCategory=(matchedCat)=>{
+    resetCompetingFilters(false);
+    activeBrand='all';
+    selectCategory(matchedCat);
+  };
+  const applySearch=(query)=>{
+    resetCompetingFilters(true);
+    activeCategory='Tất cả';
+    activeBrand='all';
+    const input=document.getElementById('searchInput');
+    input.value=query;
+    document.getElementById('searchClear').hidden=!query;
+    hideSearchSuggest();
+    renderCategories();
+    renderProducts();
+    revealSearchResults();
+  };
+  if(type==='category'){
+    const matchedCat=resolveCategoryName(targetVal);
+    if(matchedCat){applyCategory(matchedCat);return;}
+    const matchedBrand=resolveBrandName(targetVal)||resolveBrandName(brandHint);
+    if(matchedBrand){applyBrand(matchedBrand);return;}
+    if(targetVal||brandHint){applySearch(targetVal||brandHint);return;}
+  }
+  if(type==='brand'){
+    const matchedBrand=resolveBrandName(targetVal)||resolveBrandName(brandHint);
+    if(matchedBrand){applyBrand(matchedBrand);return;}
+    const matchedCat=resolveCategoryName(targetVal);
+    if(matchedCat){applyCategory(matchedCat);return;}
+    if(targetVal||brandHint){applySearch(targetVal||brandHint);return;}
+  }
+  if(CONFIG.ZALO_URL) window.open(CONFIG.ZALO_URL,'_blank','noopener,noreferrer');
+}
 function renderBrandAds(){
   const slidesEl=document.getElementById('adSlides');
   const dotsEl=document.getElementById('adDots');
@@ -771,9 +861,9 @@ function renderBrandAds(){
     const hasImg=Boolean(b.image);
     const hasCopy=Boolean(b.title||b.subtitle||b.badge);
     const count=b.brand && brandCounts.has(b.brand) ? `${brandCounts.get(b.brand)} sản phẩm` : 'Chính hãng tại An Tín';
-    const actionAttrs=`data-ad-type="${esc(b.linkType||'brand')}" data-ad-val="${esc(b.linkValue||b.brand||'')}"`;
+    const actionAttrs=`data-ad-type="${esc(b.linkType||'brand')}" data-ad-val="${esc(b.linkValue||b.brand||'')}" data-ad-brand="${esc(b.brand||'')}"`;
     if(hasImg){
-      return `<article class="ad-slide has-image ${hasCopy?'':'image-only'} theme-${theme}" aria-label="Banner ${idx+1}">
+      return `<article class="ad-slide has-image ${hasCopy?'':'image-only'} theme-${theme}" ${actionAttrs} aria-label="Banner ${idx+1}">
         <img class="ad-slide-bg" src="${esc(b.image)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}" decoding="async" fetchpriority="${idx===0?'high':'low'}">
         <div class="ad-slide-content">
           ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
@@ -783,7 +873,7 @@ function renderBrandAds(){
         </div>
       </article>`;
     }
-    return `<article class="ad-slide theme-${theme}" aria-label="Banner ${idx+1}">
+    return `<article class="ad-slide theme-${theme}" ${actionAttrs} aria-label="Banner ${idx+1}">
       <div class="ad-slide-content">
         ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
         <h2 class="ad-slide-title">${esc(b.title||b.brand)}</h2>
@@ -1704,7 +1794,13 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAdAutop
 /* Unified Delegated Click Handling */
 document.addEventListener('click',event=>{
   const target=event.target.closest('button, a');
-  if(!target) return;
+  if(!target){
+    const slide=event.target.closest('.ad-slide[data-ad-type]');
+    if(slide){
+      applyBannerAction(slide.dataset.adType,slide.dataset.adVal||'',slide.dataset.adBrand||'');
+    }
+    return;
+  }
 
   if(target.id==='suggestSeeAll'){
     hideSearchSuggest();
@@ -1745,16 +1841,7 @@ document.addEventListener('click',event=>{
     return;
   }
   if(target.dataset.adType){
-    const type=target.dataset.adType, val=target.dataset.adVal||'';
-    if(type==='brand' && val){
-      activeBrand=val;activeCategory='Tất cả';renderCategories();renderProducts();revealSearchResults();
-    }else if(type==='category' && val){
-      selectCategory(val);
-    }else if(type==='url' && /^https:\/\//i.test(val)){
-      window.open(val,'_blank','noopener,noreferrer');
-    }else if(CONFIG.ZALO_URL){
-      window.open(CONFIG.ZALO_URL,'_blank','noopener,noreferrer');
-    }
+    applyBannerAction(target.dataset.adType,target.dataset.adVal||'',target.dataset.adBrand||'');
     return;
   }
   if(target.dataset.warehouse!==undefined){
@@ -1764,7 +1851,14 @@ document.addEventListener('click',event=>{
     return;
   }
   if(target.dataset.brand!==undefined){
-    activeBrand=target.dataset.brand;
+    const picked=target.dataset.brand;
+    activeBrand=picked==='all'?'all':(resolveBrandName(picked)||picked);
+    if(target.classList.contains('brand-rail-pill') && activeBrand!=='all'){
+      activeCategory='Tất cả';
+      activeGroup='all';
+      activeDepartment='all';
+      renderCategories();
+    }
     if(target.hasAttribute('data-close-detail')) closeProductDetail();
     renderProducts();
     if(!document.getElementById('filterSidebar').classList.contains('is-open')) revealSearchResults();

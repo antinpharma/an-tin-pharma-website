@@ -2283,6 +2283,7 @@ body.has-cart .floating-zalo{bottom:96px}
   min-width:100%;
   position:relative;
   min-height:190px;
+  cursor:pointer;
   display:grid;
   grid-template-columns:minmax(0,1fr) 260px;
   gap:20px;

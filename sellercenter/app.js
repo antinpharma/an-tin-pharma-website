@@ -422,6 +422,9 @@ function rebuildProducts() {
   $('brandDatalist').innerHTML = brands.map(b => `<option value="${esc(b)}">`).join('');
 
   const catList = [...new Set([...CATEGORIES, ...state.products.map(p => p.category).filter(Boolean)])];
+  if ($('categoryDatalist')) {
+    $('categoryDatalist').innerHTML = catList.map(c => `<option value="${esc(c)}">`).join('');
+  }
   const currentCat = $('filterCategory').value || 'all';
   $('filterCategory').innerHTML = '<option value="all">Tất cả danh mục</option>' + catList.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
   $('filterCategory').value = catList.includes(currentCat) ? currentCat : 'all';
@@ -2070,6 +2073,52 @@ function renderStockReport() {
 // ============================================================
 // VIEW 5C: PHARMA BRAND ADVERTISING BANNERS
 // ============================================================
+function normalizeBannerLookup(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd')
+    .toLowerCase().replace(/\s*&\s*/g, ' & ').replace(/\s+/g, ' ').trim();
+}
+
+function matchCatalogBrand(raw) {
+  const norm = normalizeBannerLookup(raw);
+  if (!norm) return '';
+  const brands = [...new Set(state.products.map(p => p.brand).filter(Boolean))];
+  const exact = brands.find(b => normalizeBannerLookup(b) === norm);
+  if (exact) return exact;
+  const compact = norm.replace(/[^a-z0-9]+/g, '');
+  return compact ? (brands.find(b => normalizeBannerLookup(b).replace(/[^a-z0-9]+/g, '') === compact) || '') : '';
+}
+
+function matchCatalogCategory(raw) {
+  const norm = normalizeBannerLookup(raw);
+  if (!norm) return '';
+  const cats = [...new Set([...CATEGORIES, ...state.products.map(p => p.category).filter(Boolean)])];
+  return cats.find(c => normalizeBannerLookup(c) === norm) || '';
+}
+
+function syncBannerLinkInputUi() {
+  const type = $('bnLinkType').value;
+  const input = $('bnLinkValue');
+  if (!input) return;
+  if (type === 'brand') {
+    input.disabled = false;
+    input.setAttribute('list', 'brandDatalist');
+    input.placeholder = 'Chọn hãng dược (VD: Johnson & Johnson, Domesco…)';
+  } else if (type === 'category') {
+    input.disabled = false;
+    input.setAttribute('list', 'categoryDatalist');
+    input.placeholder = 'Chọn danh mục (VD: Thuốc kê đơn, Dược mỹ phẩm…)';
+  } else if (type === 'url') {
+    input.disabled = false;
+    input.removeAttribute('list');
+    input.placeholder = 'https://...';
+  } else {
+    input.disabled = true;
+    input.removeAttribute('list');
+    input.value = '';
+    input.placeholder = 'Tự động mở Zalo OA An Tín Pharma';
+  }
+}
+
 function resetBannerForm() {
   $('bnEditIdx').value = '-1';
   $('bannerEditorHeading').textContent = 'Thêm banner quảng cáo hãng dược';
@@ -2078,6 +2127,7 @@ function resetBannerForm() {
   $('bnActive').checked = true;
   $('bnTheme').value = 'teal';
   $('bnLinkType').value = 'brand';
+  syncBannerLinkInputUi();
   $('bnClearImage').hidden = true;
   $('bnUploadStatus').textContent = '';
 }
@@ -2095,6 +2145,7 @@ function loadBannerIntoForm(idx) {
   $('bnCtaText').value = b.ctaText || '';
   $('bnTheme').value = b.theme || 'teal';
   $('bnLinkType').value = b.linkType || 'brand';
+  syncBannerLinkInputUi();
   $('bnLinkValue').value = b.linkValue || '';
   $('bnImageUrl').value = b.image || '';
   $('bnClearImage').hidden = !b.image;
@@ -3039,16 +3090,36 @@ function bindEvents() {
       toast(err.message, 'err');
     }
   });
+  $('bnLinkType').addEventListener('change', syncBannerLinkInputUi);
+  syncBannerLinkInputUi();
   $('bannerEditorForm').addEventListener('submit', e => {
     e.preventDefault();
     const editIdx = Number($('bnEditIdx').value);
-    const brand = $('bnBrand').value.trim();
+    const rawBrand = $('bnBrand').value.trim();
+    const brand = matchCatalogBrand(rawBrand) || rawBrand;
     const title = $('bnTitle').value.trim();
     const image = $('bnImageUrl').value.trim();
-    const linkType = $('bnLinkType').value;
-    const linkValue = $('bnLinkValue').value.trim() || (linkType === 'brand' ? brand : '');
+    let linkType = $('bnLinkType').value;
+    let linkValue = $('bnLinkValue').value.trim() || (linkType === 'brand' ? brand : '');
+    let autoCorrectedNote = '';
     if (!title && !image) { toast('Vui lòng nhập tiêu đề hoặc chọn ảnh banner.', 'err'); return; }
     if (linkType === 'url' && !/^https:\/\//i.test(linkValue)) { toast('Đường dẫn đích phải bắt đầu bằng https://', 'err'); return; }
+    if (linkType === 'category') {
+      const matchedCat = matchCatalogCategory(linkValue);
+      if (matchedCat) {
+        linkValue = matchedCat;
+      } else {
+        const matchedBrand = matchCatalogBrand(linkValue) || matchCatalogBrand(brand);
+        if (matchedBrand) {
+          linkType = 'brand';
+          linkValue = matchedBrand;
+          autoCorrectedNote = ` (tự động nhận diện đích là Hãng dược: ${matchedBrand})`;
+        }
+      }
+    } else if (linkType === 'brand') {
+      const matchedBrand = matchCatalogBrand(linkValue) || matchCatalogBrand(brand);
+      if (matchedBrand) linkValue = matchedBrand;
+    }
     const entry = {
       id: (editIdx >= 0 && state.banners[editIdx]?.id) ? state.banners[editIdx].id : ('bn-' + Date.now().toString(36)),
       active: $('bnActive').checked,
@@ -3064,11 +3135,11 @@ function bindEvents() {
     };
     if (editIdx >= 0 && editIdx < state.banners.length) {
       state.banners[editIdx] = entry;
-      toast('Đã cập nhật banner trong danh sách — bấm "Lưu & Xuất bản lên web" để áp dụng.');
+      toast(`Đã cập nhật banner${autoCorrectedNote} — bấm "Lưu & Xuất bản lên web" để áp dụng.`);
     } else {
       if (state.banners.length >= 12) { toast('Tối đa 12 banner quảng cáo.', 'err'); return; }
       state.banners.push(entry);
-      toast('Đã thêm banner vào danh sách — bấm "Lưu & Xuất bản lên web" để áp dụng.');
+      toast(`Đã thêm banner${autoCorrectedNote} — bấm "Lưu & Xuất bản lên web" để áp dụng.`);
     }
     state.bannersDirty = true;
     resetBannerForm();
