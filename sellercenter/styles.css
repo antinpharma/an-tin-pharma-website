@@ -730,6 +730,28 @@ textarea{resize:vertical;line-height:1.5}
 }
 .sheet-sync-chip.is-pending{background:#fff4e2;color:#a05207;border-color:#f2cfa0;cursor:pointer}
 .sheet-sync-chip.is-error{background:#fdecec;color:#b42323;border-color:#f3bcbc;cursor:pointer}
+.price-source-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px}
+.price-src-badge{
+  display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:99px;
+  font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap;
+}
+.price-src-drive{background:#e8f6ee;color:#116443;border:1px solid #bce4ce}
+.price-src-manual{background:#fff3e5;color:#b8480d;border:1px solid #f7c99f}
+.price-src-manual-drive{background:#eef3ff;color:#234ea6;border:1px solid #bfd2fb}
+.price-src-alert{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}
+.price-revert-btn{
+  border:1px solid #d7cfc7;background:#fff;color:#5a4d45;border-radius:99px;
+  padding:1px 7px;font-size:11px;font-weight:650;cursor:pointer;line-height:1.35;
+}
+.price-revert-btn:hover{border-color:#116443;color:#116443;background:#e8f6ee}
+.auto-stock-card{
+  padding:11px 13px;border-radius:10px;background:#f7f5f2;border:1px solid var(--line);
+  display:flex;flex-direction:column;gap:6px;font-size:13px;
+}
+.status-radio-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.vis-cell{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+.vis-select{font-size:12px;padding:4px 8px;border-radius:7px;border:1px solid var(--line);background:#fff;font-weight:600;cursor:pointer}
+.vis-select.is-hidden{background:#f3f4f6;color:#4b5563;border-color:#d1d5db}
 .btn-edit-pill{
   display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;
   font-size:12.5px;font-weight:650;border:1px solid var(--brand-border);background:#fff7f2;color:var(--brand);

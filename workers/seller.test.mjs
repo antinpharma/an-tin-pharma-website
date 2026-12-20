@@ -212,8 +212,8 @@ test('public overlay never exposes private prices or internal notes; prices and 
   }, token);
   assert.equal(hide1146.status, 200);
 
-  // 3. Override 1505: turn out_of_stock from Sheet back to in_stock manually with manual price
-  const open1505 = await sellerPost(env, '/seller/product/save', {
+  // 3. Override 1505: change price manually — stock MUST still stay strictly out_of_stock from 2-warehouse rule!
+  const edit1505 = await sellerPost(env, '/seller/product/save', {
     productId: '1505',
     mode: 'override',
     visible: true,
@@ -222,9 +222,13 @@ test('public overlay never exposes private prices or internal notes; prices and 
     priceMode: 'manual',
     price: 235000,
   }, token);
-  assert.equal(open1505.status, 200);
+  assert.equal(edit1505.status, 200);
+  const edit1505Json = await edit1505.json();
+  assert.equal(edit1505Json.item.stockMode, 'auto');
+  assert.equal(edit1505Json.item.availability, null);
+  assert.equal(edit1505Json.item.sheetPriceAtEdit, '220.000đ');
 
-  // Verify public GET /catalog/overlay has NO prices and NO internal notes!
+  // Verify public GET /catalog/overlay has NO prices, NO internal notes, and NO manual stock override on 1505!
   const overlayRes = await worker.fetch(new Request('https://worker.test/catalog/overlay', {method: 'GET'}), env);
   assert.equal(overlayRes.status, 200);
   const overlay = await overlayRes.json();
@@ -234,7 +238,7 @@ test('public overlay never exposes private prices or internal notes; prices and 
   assert.equal(overlay.items['AT-9001'].note, undefined);
   assert.equal(overlay.items['1146'].visible, false);
   assert.equal(overlay.items['1146'].price, undefined);
-  assert.equal(overlay.items['1505'].availability, 'in_stock');
+  assert.equal(overlay.items['1505'].availability, undefined);
 
   // Verify authenticated POST /prices merges Sheet + Seller overrides + Custom product
   const pricesRes = await worker.fetch(new Request('https://worker.test/prices', {
@@ -248,7 +252,7 @@ test('public overlay never exposes private prices or internal notes; prices and 
   assert.equal(pricesData.prices['1146'], '125.000đ');
   assert.equal(pricesData.prices['1505'], '235.000đ');
 
-  // Verify hidden product 1146 is rejected by POST /orders (409)
+  // Verify hidden product 1146 AND out-of-stock 1505 are rejected by POST /orders (409)
   const orderHidden = await worker.fetch(new Request('https://worker.test/orders', {
     method: 'POST',
     headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
@@ -256,22 +260,30 @@ test('public overlay never exposes private prices or internal notes; prices and 
   }), env);
   assert.equal(orderHidden.status, 409);
 
-  // Verify custom AT-9001 + manually restocked 1505 succeed in POST /orders with Seller Center prices!
+  const orderOut1505 = await worker.fetch(new Request('https://worker.test/orders', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
+    body: JSON.stringify({requestId: 'b387f966-064c-4fd5-8f6b-85ea1dc21ac8', customer: {name: 'Khách', phone: '0905561550'}, items: [{productId: '1505', quantity: 1}]}),
+  }), env);
+  assert.equal(orderOut1505.status, 409);
+
+  // Unhide 1146 (in_stock by 2-warehouse catalogue) -> succeeds in POST /orders with manual overridden price 125.000đ + custom AT-9001 95.000đ!
+  await sellerPost(env, '/seller/product/save', {productId: '1146', mode: 'override', visible: true}, token);
   const orderOk = await worker.fetch(new Request('https://worker.test/orders', {
     method: 'POST',
     headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Authorization: 'Bearer ' + 'f'.repeat(64)},
     body: JSON.stringify({
       requestId: 'a387f966-064c-4fd5-8f6b-85ea1dc21ac7',
       customer: {name: 'Khách', phone: '0905561550'},
-      items: [{productId: 'AT-9001', quantity: 2}, {productId: '1505', quantity: 1}],
+      items: [{productId: 'AT-9001', quantity: 2}, {productId: '1146', quantity: 1}],
     }),
   }), env);
   assert.equal(orderOk.status, 200);
   assert.equal(sentMessages.length, 1);
   assert.match(sentMessages[0].text, /Vitamin C 500mg An Tín/);
   assert.match(sentMessages[0].text, /190\.000đ/);
-  assert.match(sentMessages[0].text, /235\.000đ/);
-  assert.match(sentMessages[0].text, /425\.000đ/);
+  assert.match(sentMessages[0].text, /125\.000đ/);
+  assert.match(sentMessages[0].text, /315\.000đ/);
 
   // Verify /seller/orders returns the recorded order history
   const ordersRes = await (await sellerPost(env, '/seller/orders', {}, token)).json();
@@ -464,15 +476,15 @@ test('Drive Data san sheet sync auto-pushes custom products, supports arbitrary 
   assert.throws(() => validateSheetWebhookUrl('https://evil.example.com/hook'), /Apps Script/);
   assert.throws(() => validateSheetWebhookUrl('http://script.google.com/macros/s/AKfycbx1234567890abcdefghij/exec'), /Apps Script/);
 
-  // Payload builder formats Data san col F in thousands (PRICE_MULTIPLIER=1000) and Backup 1 in whole VND
+  // Payload builder formats Data san col F in thousands (PRICE_MULTIPLIER=1000) and Backup 1 in whole VND, always using real bdStocks
   const row = buildSheetSyncPayloadItem('2001870', {
     item: {
       productId: '2001870', mode: 'custom', name: 'Ameflu Day Time OPV (H/120v)', brand: 'OPV',
       category: 'Thuốc không kê đơn', price: '104.800đ', priceMode: 'manual', availability: 'in_stock',
       active: 'Paracetamol 500mg', indication: 'Giảm triệu chứng cảm cúm', image: '/media/0123456789abcdef01234567.webp',
     },
+    bdStocks: {'2001870': 15},
     workerOrigin: 'https://antin-orders.minhtran123hehe.workers.dev',
-    bdStockOverride: 15,
   });
   assert.equal(row.priceVnd, 104800);
   assert.equal(row.priceThousands, 104.8);
@@ -549,20 +561,30 @@ test('Drive Data san sheet sync auto-pushes custom products, supports arbitrary 
   assert.equal(pushCustom.items[0].sheetSync.dataSanRow, 809);
   assert.equal(pushCustom.items[0].sheetSync.backupRow, 875);
 
-  // 4. Overriding an existing Sheet product with syncToSheet=true & bdStockOverride writes to Data san + updates DO bdStocks
+  // 4. Overriding an existing Sheet product's price with syncToSheet=true writes to Data san, tracks priceSyncedAt & sheetPriceAtEdit, and NEVER mutates DO bdStocks!
   const overSave = await (await sellerPost(env, '/seller/product/save', {
     productId: '1505', mode: 'override', name: 'Nexium Mups 40mg (Chỉnh tay)', priceMode: 'manual',
-    price: 245000, stockMode: 'manual', availability: 'in_stock', bdStockOverride: 30, syncToSheet: true,
+    price: 245000, syncToSheet: true,
   }, token)).json();
   assert.equal(overSave.ok, true);
   assert.equal(overSave.item.sheetSync.status, 'synced');
+  assert.equal(overSave.item.sheetPriceAtEdit, '220.000đ');
+  assert.ok(overSave.item.priceSyncedAt);
   const upsertCall = calls.at(-1);
   assert.equal(upsertCall.action, 'upsert');
   assert.equal(upsertCall.items[0].productId, '1505');
   assert.equal(upsertCall.items[0].priceThousands, 245);
   assert.equal(upsertCall.items[0].priceVnd, 245000);
-  assert.equal(upsertCall.items[0].bdStock, 30);
-  assert.equal(st.data.get('stocks:current').bdStocks['1505'], 30);
+  assert.equal(upsertCall.items[0].bdStock, 5);
+  assert.equal(st.data.get('stocks:current').bdStocks['1505'], 5);
+
+  // 5. Manual bulk stock override is rejected (400), while bulk use_drive_price cleanly restores Drive Daily pricing!
+  const badStockBulk = await sellerPost(env, '/seller/product/bulk', {action: 'set_status', productIds: ['1505'], status: 'in_stock'}, token);
+  assert.equal(badStockBulk.status, 400);
+  const revertPrice = await (await sellerPost(env, '/seller/product/bulk', {action: 'use_drive_price', productIds: ['1505']}, token)).json();
+  assert.equal(revertPrice.ok, true);
+  assert.equal(revertPrice.items[0].priceMode, 'auto');
+  assert.equal(revertPrice.items[0].price, '');
 });
 
 test('pharma brand banners save with validation and expose only active banners via public overlay', async () => {

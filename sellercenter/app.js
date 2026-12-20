@@ -191,6 +191,23 @@ function rebuildProducts() {
     baseById.set(id, base);
     const over = state.overrides[id];
     const sheetPrice = state.sheetPrices[id] || base.price || 'Liên hệ';
+    const isManualPrice = Boolean(over && (over.mode === 'custom' || over.priceMode === 'manual'));
+    const priceSyncedToDrive = isManualPrice && Boolean(
+      over?.priceSyncedAt && (!over?.priceUpdatedAt || over.priceSyncedAt >= over.priceUpdatedAt)
+    );
+    const priceSourceKind = isManualPrice
+      ? (priceSyncedToDrive ? 'manual_drive' : 'manual_web')
+      : 'drive_daily';
+    const priceSourceLabel = priceSourceKind === 'drive_daily'
+      ? 'Giá Drive Daily'
+      : priceSourceKind === 'manual_drive'
+        ? 'Giá tự chỉnh (Đã lưu Drive)'
+        : 'Giá tự chỉnh (Web)';
+    const sheetPriceAtEdit = over?.sheetPriceAtEdit || '';
+    const drivePriceChangedAfterEdit = Boolean(isManualPrice && sheetPriceAtEdit && sheetPrice && sheetPrice !== sheetPriceAtEdit);
+    // Stock ALWAYS follows Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD) calculation.
+    const liveStock = state.misaLoaded ? getStockInfo(id) : null;
+    const availability = liveStock ? liveStock.ruleState : (base.availability || 'unknown');
     const next = {
       productId: id,
       name: over?.name || base.name || 'Đang cập nhật',
@@ -203,11 +220,9 @@ function rebuildProducts() {
       imageThumb: (over?.image && over.image !== base.image) ? (over.imageThumb || '') : (over?.imageThumb || base.imageThumb || ''),
       imageRetina: (over?.image && over.image !== base.image) ? (over.imageRetina || '') : (over?.imageRetina || base.imageRetina || ''),
       visible: over?.visible !== undefined ? over.visible !== false : base.visible !== false,
-      availability: (over && (over.mode === 'custom' || over.stockMode === 'manual') && over.availability)
-        ? over.availability : (base.availability || 'unknown'),
-      warehouses: over?.warehouses || null,
+      availability,
+      warehouses: null,
       baseWarehouses: base.warehouses || null,
-      bdStockOverride: over?.bdStockOverride ?? null,
       sheetSync: over?.sheetSync || null,
       group: over?.group || '',
       departments: Array.isArray(over?.departments) ? over.departments : [],
@@ -218,12 +233,17 @@ function rebuildProducts() {
       inSheet: true,
       mode: over ? over.mode : 'sheet',
       source: over ? 'override' : 'sheet',
-      sourceLabel: over ? 'Ghi đè thủ công' : 'Theo Sheet',
-      priceMode: over?.priceMode || 'auto',
-      stockMode: over?.stockMode || 'auto',
+      sourceLabel: over ? (isManualPrice ? 'Ghi đè giá' : 'Chỉnh thông tin') : 'Theo Drive Daily',
+      priceMode: isManualPrice ? 'manual' : 'auto',
+      priceSourceKind,
+      priceSourceLabel,
+      priceUpdatedAt: over?.priceUpdatedAt || '',
+      priceSyncedAt: over?.priceSyncedAt || '',
+      sheetPriceAtEdit,
+      drivePriceChangedAfterEdit,
+      stockMode: 'auto',
       sheetPrice,
-      resolvedPrice: (over && (over.mode === 'custom' || over.priceMode === 'manual'))
-        ? (over.price || 'Liên hệ') : sheetPrice,
+      resolvedPrice: isManualPrice ? (over.price || 'Liên hệ') : sheetPrice,
       updatedAt: over?.updatedAt || '',
     };
     next.sellState = !next.visible ? 'hidden' : next.availability === 'out_of_stock' ? 'out_of_stock' : 'in_stock';
@@ -236,6 +256,14 @@ function rebuildProducts() {
   for (const over of Object.values(state.overrides)) {
     const id = String(over?.productId || '');
     if (!id || baseById.has(id) || over.mode !== 'custom') continue;
+    const liveStock = state.misaLoaded ? getStockInfo(id) : null;
+    const availability = liveStock ? liveStock.ruleState : (over.availability || 'in_stock');
+    const priceSyncedToDrive = Boolean(
+      (over.priceSyncedAt && (!over.priceUpdatedAt || over.priceSyncedAt >= over.priceUpdatedAt))
+      || over.sheetSync?.status === 'synced'
+    );
+    const priceSourceKind = priceSyncedToDrive ? 'manual_drive' : 'manual_web';
+    const priceSourceLabel = priceSyncedToDrive ? 'Giá tự chỉnh (Đã lưu Drive)' : 'Giá tự chỉnh (Web)';
     const item = {
       productId: id,
       name: over.name || 'Đang cập nhật',
@@ -248,10 +276,9 @@ function rebuildProducts() {
       imageThumb: over.imageThumb || '',
       imageRetina: over.imageRetina || '',
       visible: over.visible !== false,
-      availability: over.availability || 'in_stock',
-      warehouses: over.warehouses || null,
+      availability,
+      warehouses: null,
       baseWarehouses: null,
-      bdStockOverride: over.bdStockOverride ?? null,
       sheetSync: over.sheetSync || null,
       group: over.group || '',
       departments: Array.isArray(over.departments) ? over.departments : [],
@@ -264,7 +291,13 @@ function rebuildProducts() {
       source: 'custom',
       sourceLabel: 'Tự thêm',
       priceMode: 'manual',
-      stockMode: 'manual',
+      priceSourceKind,
+      priceSourceLabel,
+      priceUpdatedAt: over.priceUpdatedAt || over.updatedAt || '',
+      priceSyncedAt: over.priceSyncedAt || over.sheetSync?.syncedAt || '',
+      sheetPriceAtEdit: '',
+      drivePriceChangedAfterEdit: false,
+      stockMode: 'auto',
       sheetPrice: '',
       resolvedPrice: over.price || 'Liên hệ',
       updatedAt: over.updatedAt || over.createdAt || '',
@@ -395,6 +428,7 @@ async function loadMisaInventory({refresh = false, silent = false} = {}) {
       whSel.value = state.misaWarehouses.includes(prev) ? prev : 'all';
     }
     updateSidebarBadges();
+    rebuildProducts();
     renderCurrentView();
     if (refresh && !silent) toast(`Đã đồng bộ ${state.misaItems.length.toLocaleString('vi-VN')} sản phẩm từ kho MISA.`);
   } catch (err) {
@@ -457,21 +491,19 @@ function stockComboHtml(p, {showBar = false} = {}) {
   const loaded = state.misaLoaded || st.hasBd;
   if (!loaded) return '<span class="muted-sm">Đang tải tồn…</span>';
   const low = !st.inStockByRule;
-  const mismatch = p.visible && p.sellState !== st.ruleState;
   const dnPct = st.total > 0 ? Math.round((st.daNang / st.total) * 100) : 0;
   const bdPct = st.total > 0 ? Math.max(0, 100 - dnPct) : 0;
-  const formulaTip = `MISA tổng: ${st.misa.toLocaleString('vi-VN')} − Sàn BD: ${st.bd.toLocaleString('vi-VN')} ⇒ Kho Đà Nẵng: ${st.daNang.toLocaleString('vi-VN')}`;
+  const formulaTip = `MISA tổng: ${st.misa.toLocaleString('vi-VN')} − Kho Bình Dương (BD): ${st.bd.toLocaleString('vi-VN')} ⇒ Kho Đà Nẵng: ${st.daNang.toLocaleString('vi-VN')}`;
   return `<div class="stock-combo" title="${esc(formulaTip)}">
     <div class="stock-total-row">
       <span class="stock-total-num ${low ? 'is-low' : ''}">${st.total.toLocaleString('vi-VN')}</span>
       <span class="stock-rule-tag ${low ? 'is-low' : ''}">${low ? `< ${st.threshold} · Hết` : 'Còn hàng'}</span>
-      ${st.misaLag ? `<span class="stock-lag-tag" title="Tồn MISA (${st.misa}) đang nhỏ hơn tồn sàn BD (${st.bd}) — kiểm tra đồng bộ MISA">MISA&lt;BD</span>` : ''}
-      ${mismatch ? `<span class="stock-mismatch-tag" title="Trạng thái trên web đang khác quy tắc tồn 2 kho < ${st.threshold}">≠ Rule</span>` : ''}
+      ${st.misaLag ? `<span class="stock-lag-tag" title="Tồn MISA (${st.misa}) đang nhỏ hơn tồn Kho Bình Dương (${st.bd}) — kiểm tra đồng bộ MISA">MISA&lt;BD</span>` : ''}
     </div>
-    ${showBar && st.total > 0 ? `<div class="stock-ratio-bar" title="Tỷ lệ Kho Đà Nẵng ${dnPct}% · Kho BD ${bdPct}%"><span class="stock-ratio-dn" style="width:${dnPct}%"></span><span class="stock-ratio-bd" style="width:${bdPct}%"></span></div>` : ''}
+    ${showBar && st.total > 0 ? `<div class="stock-ratio-bar" title="Tỷ lệ Kho Đà Nẵng ${dnPct}% · Kho Bình Dương ${bdPct}%"><span class="stock-ratio-dn" style="width:${dnPct}%"></span><span class="stock-ratio-bd" style="width:${bdPct}%"></span></div>` : ''}
     <div class="stock-split-chips">
       <span class="stock-chip stock-chip-dn ${st.daNang === 0 ? 'is-zero' : ''}">Đà Nẵng: <b>${st.daNang.toLocaleString('vi-VN')}</b></span>
-      <span class="stock-chip stock-chip-bd ${st.bd === 0 ? 'is-zero' : ''}">BD: <b>${st.bd.toLocaleString('vi-VN')}</b></span>
+      <span class="stock-chip stock-chip-bd ${st.bd === 0 ? 'is-zero' : ''}">Bình Dương: <b>${st.bd.toLocaleString('vi-VN')}</b></span>
     </div>
   </div>`;
 }
@@ -579,15 +611,16 @@ function renderDashboard() {
   const selling = state.products.filter(p => p.sellState === 'in_stock').length;
   const outOfStock = state.products.filter(p => p.sellState === 'out_of_stock').length;
   const hiddenCount = state.products.filter(p => p.sellState === 'hidden').length;
-  const managed = state.products.filter(p => p.source !== 'sheet').length;
+  const manualPriceCount = state.products.filter(p => p.priceMode === 'manual').length;
+  const drivePriceCount = total - manualPriceCount;
   const noPrice = state.products.filter(p => p.visible && p.resolvedPrice === 'Liên hệ').length;
 
   $('dashboardKpis').innerHTML = [
     {label: 'Tổng danh mục', value: total, sub: `${noPrice} mã chưa có giá`, cls: '', tab: 'all'},
-    {label: 'Đang bán', value: selling, sub: 'Khách đặt hàng được', cls: 'kpi-green', tab: 'in_stock'},
-    {label: 'Tạm hết hàng', value: outOfStock, sub: 'Hiện nhãn Hết hàng', cls: 'kpi-amber', tab: 'out_of_stock'},
-    {label: 'Ngưng bán (Đã ẩn)', value: hiddenCount, sub: 'Không hiện trên web', cls: 'kpi-slate', tab: 'hidden'},
-    {label: 'Tự thêm & Ghi đè', value: managed, sub: 'Bảo vệ khỏi Sheet sync', cls: 'kpi-brand', tab: 'managed'},
+    {label: 'Còn hàng (2 kho ≥ 10)', value: selling, sub: 'Tự động tính ĐN + Bình Dương', cls: 'kpi-green', tab: 'in_stock'},
+    {label: 'Hết hàng (< 10)', value: outOfStock, sub: `${hiddenCount} mã đang ẩn`, cls: 'kpi-amber', tab: 'out_of_stock'},
+    {label: '✍️ Giá tự chỉnh', value: manualPriceCount, sub: 'Khóa giá riêng trên web/Drive', cls: 'kpi-brand', tab: 'price_manual'},
+    {label: '🤖 Giá Drive Daily', value: drivePriceCount, sub: 'Tự cập nhật mỗi ngày 11h17', cls: 'kpi-slate', tab: 'price_drive'},
     {label: 'Danh mục kho MISA', value: state.misaItems.length, sub: `${state.misaItems.filter(i => i.stock > 0).length.toLocaleString('vi-VN')} mã còn tồn`, cls: 'kpi-blue', tab: 'misa'},
   ].map(k => `
     <button type="button" class="kpi-card ${k.cls}" ${k.tab ? `data-filter-tab="${k.tab}"` : `data-view-jump="${k.jump}"`}>
@@ -679,10 +712,31 @@ function sheetSyncBadge(p) {
   return '';
 }
 
+function priceSourceBadgeHtml(p) {
+  if (p.priceSourceKind === 'drive_daily') {
+    return `<div class="price-source-row">
+      <span class="price-src-badge price-src-drive" title="Giá tự động đồng bộ hằng ngày từ Google Drive Data sàn">🤖 Drive Daily</span>
+    </div>`;
+  }
+  const badge = p.priceSourceKind === 'manual_drive'
+    ? `<span class="price-src-badge price-src-manual-drive" title="Giá tự chỉnh tay và đã đồng bộ lên Drive (TuThem_GhiDe) lúc ${esc(formatDateTime(p.priceSyncedAt))}">✍️ Tự chỉnh · Drive</span>`
+    : `<span class="price-src-badge price-src-manual" title="Giá tự chỉnh tay trên website (khóa khỏi Drive Daily)${p.priceUpdatedAt ? ` · sửa lúc ${esc(formatDateTime(p.priceUpdatedAt))}` : ''}">✍️ Tự chỉnh</span>`;
+  const alertChip = p.drivePriceChangedAfterEdit
+    ? `<span class="price-src-badge price-src-alert" title="Drive Daily vừa đổi giá từ ${esc(p.sheetPriceAtEdit)} → ${esc(p.sheetPrice)}">🔔 Drive mới đổi</span>`
+    : '';
+  const revertBtn = p.inSheet
+    ? `<button type="button" class="price-revert-btn" data-use-drive-price="${esc(p.productId)}" title="Bỏ giá tự chỉnh, quay về lấy tự động theo Drive Daily (${esc(p.sheetPrice || 'Liên hệ')})">↺ Theo Drive</button>`
+    : '';
+  const diffHint = p.inSheet && p.sheetPrice && p.sheetPrice !== p.resolvedPrice
+    ? `<span class="sheet-ref-hint">Drive Daily: ${esc(p.sheetPrice)}</span>`
+    : '';
+  return `<div class="price-source-row">${badge}${alertChip}${revertBtn}</div>${diffHint}`;
+}
+
 function statusBadge(p) {
-  if (p.sellState === 'hidden') return '<span class="pill pill-slate">Ngưng bán</span>';
-  if (p.sellState === 'out_of_stock') return '<span class="pill pill-amber">Tạm hết hàng</span>';
-  return '<span class="pill pill-green">Đang bán</span>';
+  if (p.sellState === 'hidden') return '<span class="pill pill-slate">Ngưng bán (Ẩn)</span>';
+  if (p.sellState === 'out_of_stock') return '<span class="pill pill-amber">Hết hàng (&lt;10)</span>';
+  return '<span class="pill pill-green">Còn hàng</span>';
 }
 
 function isMissingInfo(p) {
@@ -691,7 +745,10 @@ function isMissingInfo(p) {
 
 function matchesBaseFilters(p) {
   if (state.category !== 'all' && p.category !== state.category) return false;
-  if (state.source !== 'all' && p.source !== state.source) return false;
+  if (state.source === 'price_manual' && p.priceMode !== 'manual') return false;
+  if (state.source === 'price_drive' && p.priceMode !== 'auto') return false;
+  if (state.source === 'price_diff' && !(p.inSheet && p.priceMode === 'manual' && p.sheetPrice && p.sheetPrice !== p.resolvedPrice)) return false;
+  if (state.source === 'custom' && p.source !== 'custom') return false;
   if (state.search) {
     const q = stripAccents(state.search);
     if (!p.haystack.includes(q)) return false;
@@ -704,6 +761,8 @@ function matchesStatusTab(p, tab) {
   if (tab === 'in_stock') return p.sellState === 'in_stock';
   if (tab === 'out_of_stock') return p.sellState === 'out_of_stock';
   if (tab === 'hidden') return p.sellState === 'hidden';
+  if (tab === 'price_manual') return p.priceMode === 'manual';
+  if (tab === 'price_drive') return p.priceMode === 'auto';
   if (tab === 'no_price') return p.visible && p.resolvedPrice === 'Liên hệ';
   if (tab === 'missing_info') return isMissingInfo(p);
   if (tab === 'managed') return p.source !== 'sheet';
@@ -714,9 +773,11 @@ function renderProductList() {
   const baseMatched = state.products.filter(matchesBaseFilters);
   const tabDefs = [
     ['all', 'Tất cả'],
-    ['in_stock', 'Đang bán'],
-    ['out_of_stock', 'Tạm hết hàng'],
-    ['hidden', 'Ngưng bán (Đã ẩn)'],
+    ['in_stock', 'Còn hàng'],
+    ['out_of_stock', 'Hết hàng (<10)'],
+    ['hidden', 'Ngưng bán (Ẩn)'],
+    ['price_manual', '✍️ Giá tự chỉnh'],
+    ['price_drive', '🤖 Giá Drive Daily'],
     ['no_price', 'Thiếu giá (Liên hệ)'],
     ['missing_info', 'Thiếu ảnh / mô tả'],
     ['managed', 'Tự thêm & Ghi đè'],
@@ -761,9 +822,9 @@ function renderProductList() {
     <th class="col-stt">STT</th>
     <th class="col-product">Tên sản phẩm - Quy cách</th>
     <th class="col-category">Danh mục &amp; Nhóm</th>
-    <th class="col-price">Giá bán (VNĐ)</th>
-    <th class="col-stock">Tồn 2 kho (Đà Nẵng · BD)</th>
-    <th class="col-status">Trạng thái bán</th>
+    <th class="col-price">Giá bán &amp; Nguồn giá</th>
+    <th class="col-stock">Tồn 2 kho (Đà Nẵng · Bình Dương)</th>
+    <th class="col-status">Hiển thị &amp; Tồn kho</th>
     <th class="col-actions">Hành động</th>
   </tr>`;
 
@@ -780,8 +841,6 @@ function renderProductList() {
     tbody.innerHTML = pageItems.map((p, idx) => {
       const checked = state.selectedIds.has(p.productId);
       const isEditingPrice = state.inlinePriceId === p.productId;
-      const priceDiffHint = p.inSheet && p.priceMode === 'manual' && p.sheetPrice && p.sheetPrice !== p.resolvedPrice
-        ? `<span class="sheet-ref-hint">Sheet: ${esc(p.sheetPrice)}</span>` : '';
       const priceCellHtml = isEditingPrice
         ? `<div class="price-inline-edit">
              <input type="text" data-inline-price-input="${esc(p.productId)}" value="${esc(p.resolvedPrice === 'Liên hệ' ? '' : p.resolvedPrice.replace(/[.đ\s]/g, ''))}" placeholder="VNĐ hoặc trống">
@@ -789,14 +848,14 @@ function renderProductList() {
              <button type="button" class="btn btn-ghost btn-sm" data-cancel-inline-price>✕</button>
            </div>`
         : `<div class="price-cell">
-             <button type="button" class="price-btn ${p.resolvedPrice === 'Liên hệ' ? 'is-contact' : ''}" data-edit-inline-price="${esc(p.productId)}" title="Bấm để sửa giá nhanh">
+             <button type="button" class="price-btn ${p.resolvedPrice === 'Liên hệ' ? 'is-contact' : ''}" data-edit-inline-price="${esc(p.productId)}" title="Bấm để tự chỉnh giá bán">
                <span>${esc(p.resolvedPrice)}</span>
                <span style="font-size:11px;opacity:.6">✎</span>
              </button>
-             ${priceDiffHint}
+             ${priceSourceBadgeHtml(p)}
            </div>`;
 
-      const resetTitle = p.source === 'custom' ? 'Xóa vĩnh viễn sản phẩm tự thêm' : 'Khôi phục về dữ liệu Google Sheet';
+      const resetTitle = p.source === 'custom' ? 'Xóa vĩnh viễn sản phẩm tự thêm' : 'Khôi phục hoàn toàn về dữ liệu & giá Drive Daily';
       return `<tr data-row-id="${esc(p.productId)}">
         <td class="col-check"><input type="checkbox" data-row-check="${esc(p.productId)}" ${checked ? 'checked' : ''} aria-label="Chọn ${esc(p.name)}"></td>
         <td class="col-stt">${start + idx + 1}</td>
@@ -822,15 +881,17 @@ function renderProductList() {
         <td class="col-price">${priceCellHtml}</td>
         <td class="col-stock">${stockComboHtml(p)}</td>
         <td class="col-status">
-          <select class="status-select st-${p.sellState}" data-quick-status="${esc(p.productId)}" aria-label="Đổi trạng thái ${esc(p.name)}">
-            <option value="in_stock" ${p.sellState === 'in_stock' ? 'selected' : ''}>Đang bán</option>
-            <option value="out_of_stock" ${p.sellState === 'out_of_stock' ? 'selected' : ''}>Tạm hết hàng</option>
-            <option value="hidden" ${p.sellState === 'hidden' ? 'selected' : ''}>Ngưng bán (Ẩn)</option>
-          </select>
+          <div class="vis-cell">
+            ${statusBadge(p)}
+            <select class="vis-select ${!p.visible ? 'is-hidden' : ''}" data-quick-visibility="${esc(p.productId)}" aria-label="Bật hoặc ẩn hiển thị ${esc(p.name)}">
+              <option value="visible" ${p.visible ? 'selected' : ''}>Hiển thị web</option>
+              <option value="hidden" ${!p.visible ? 'selected' : ''}>Ngưng bán (Ẩn)</option>
+            </select>
+          </div>
         </td>
         <td class="col-actions">
           <div class="row-actions">
-            <button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}" title="Chỉnh sửa tay hoặc ghi đè tùy ý tất cả thông tin sản phẩm">✎ Chỉnh / Ghi đè</button>
+            <button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}" title="Chỉnh sửa giá bán hoặc thông tin sản phẩm">✎ Chỉnh / Ghi đè</button>
             <button type="button" class="icon-action" data-push-sheet-id="${esc(p.productId)}" title="Ghi / Ghi đè đầy đủ sản phẩm này vào Google Drive Data sàn">☁</button>
             ${p.source !== 'sheet'
               ? `<button type="button" class="icon-action danger" data-reset-id="${esc(p.productId)}" title="${resetTitle}">${p.source === 'custom' ? '🗑' : '↺'}</button>`
@@ -946,8 +1007,7 @@ function renderMisaTable(baseMisa) {
         : '<span class="pill pill-slate">Chưa đăng bán</span>';
       const actionHtml = !onWeb
         ? `<button type="button" class="btn btn-primary btn-sm" data-misa-publish="${esc(code)}">+ Đăng web &amp; Data sàn</button>`
-        : `${onWeb.sellState !== 'in_stock' && getStockInfo(code).inStockByRule ? `<button type="button" class="btn btn-primary btn-sm" data-misa-reopen="${esc(code)}">Mở bán</button>` : ''}
-           <button type="button" class="btn-edit-pill" data-edit-id="${esc(code)}">✎ Chỉnh / Ghi đè</button>`;
+        : `<button type="button" class="btn-edit-pill" data-edit-id="${esc(code)}">✎ Chỉnh giá / TT</button>`;
       return `<tr>
         <td class="col-check"><input type="checkbox" data-misa-check="${esc(code)}" ${checked ? 'checked' : ''} aria-label="Chọn ${esc(item.name)}"></td>
         <td class="col-stt">${start + idx + 1}</td>
@@ -967,8 +1027,8 @@ function renderMisaTable(baseMisa) {
         <td class="col-price">
           <div class="misa-stock-val ${item.stock > 0 ? '' : 'is-zero'}">${item.stock.toLocaleString('vi-VN')} ${esc(item.unit || '')}</div>
           <div class="stock-split-chips" style="margin-top:3px">
-            <span class="stock-chip stock-chip-dn ${getStockInfo(code).daNang === 0 ? 'is-zero' : ''}">ĐN: <b>${getStockInfo(code).daNang.toLocaleString('vi-VN')}</b></span>
-            <span class="stock-chip stock-chip-bd ${getStockInfo(code).bd === 0 ? 'is-zero' : ''}">BD: <b>${getStockInfo(code).bd.toLocaleString('vi-VN')}</b></span>
+            <span class="stock-chip stock-chip-dn ${getStockInfo(code).daNang === 0 ? 'is-zero' : ''}">Đà Nẵng: <b>${getStockInfo(code).daNang.toLocaleString('vi-VN')}</b></span>
+            <span class="stock-chip stock-chip-bd ${getStockInfo(code).bd === 0 ? 'is-zero' : ''}">Bình Dương: <b>${getStockInfo(code).bd.toLocaleString('vi-VN')}</b></span>
           </div>
           <div class="misa-submeta">${item.nearestExpiry ? `HSD: ${esc(item.nearestExpiry)}` : 'Chưa có HSD'}${item.sold30d > 0 ? ` · Xuất 30N: ${item.sold30d.toLocaleString('vi-VN')}` : ''}</div>
         </td>
@@ -1013,17 +1073,23 @@ function updateBulkBar() {
   $('selectedCountBadge').textContent = isMisa ? `Đã chọn ${n} mã MISA` : `Đã chọn ${n} sản phẩm`;
 }
 
-async function saveQuickStatus(productId, nextState) {
+async function saveQuickVisibility(productId, visible) {
   const p = state.productMap.get(productId);
   if (!p) return;
+  const st = getStockInfo(productId);
   const payload = {
     productId,
     mode: p.inSheet ? 'override' : 'custom',
-    visible: nextState !== 'hidden',
-    stockMode: 'manual',
-    availability: nextState === 'hidden' ? 'out_of_stock' : nextState,
+    visible: Boolean(visible),
   };
-  if (!p.inSheet) payload.name = p.name;
+  if (!p.inSheet) {
+    payload.name = p.name;
+    payload.availability = st.ruleState;
+    payload.warehouses = {
+      dn: st.inStockByRule && st.daNang > 0 ? 'in_stock' : 'out_of_stock',
+      bd: st.inStockByRule && st.bd > 0 ? 'in_stock' : 'out_of_stock',
+    };
+  }
   try {
     const res = await apiPost('/seller/product/save', payload);
     state.overrides[productId] = res.item;
@@ -1031,11 +1097,32 @@ async function saveQuickStatus(productId, nextState) {
     state.overlayUpdatedAt = res.overlayUpdatedAt;
     rebuildProducts();
     renderProductList();
-    const label = nextState === 'hidden' ? 'Ngưng bán (Đã ẩn)' : nextState === 'out_of_stock' ? 'Tạm hết hàng' : 'Đang bán';
-    toast(`Đã đổi "${p.name}" → ${label} (đã cập nhật lên web).`);
+    toast(`Đã đổi "${p.name}" → ${visible ? 'Hiển thị trên web (tồn kho tự động 2 kho)' : 'Ngưng bán (Đã ẩn)'}.`);
   } catch (err) {
     toast(err.message, 'err');
     renderProductList();
+  }
+}
+
+async function revertProductPriceToDrive(productId) {
+  const p = state.productMap.get(productId);
+  if (!p || !p.inSheet) return;
+  if (!confirm(`Bỏ giá tự chỉnh của "${p.name}" và quay về dùng giá tự động theo Drive Daily (${p.sheetPrice || 'Liên hệ'})?`)) return;
+  try {
+    const res = await apiPost('/seller/product/save', {
+      productId,
+      mode: 'override',
+      priceMode: 'auto',
+      price: '',
+    });
+    state.overrides[productId] = res.item;
+    state.overlayVersion = res.overlayVersion;
+    state.overlayUpdatedAt = res.overlayUpdatedAt;
+    rebuildProducts();
+    renderCurrentView();
+    toast(`🤖 Đã chuyển "${p.name}" về dùng giá Drive Daily (${p.sheetPrice || 'Liên hệ'}).`);
+  } catch (err) {
+    toast(err.message, 'err');
   }
 }
 
@@ -1111,10 +1198,48 @@ function updateImagePreview(url) {
   }
 }
 
+function renderEditorStockSummary(productId) {
+  const box = $('editorStockSummary');
+  if (!box) return;
+  const id = String(productId || '').trim();
+  if (!id) {
+    box.innerHTML = '<div class="muted-sm">Nhập mã sản phẩm để tự động đối chiếu tồn Kho Bình Dương &amp; Kho Đà Nẵng (tổng &lt; 10 ⇒ Hết hàng).</div>';
+    return;
+  }
+  const st = getStockInfo(id);
+  const loaded = state.misaLoaded || st.hasBd;
+  if (!loaded) {
+    box.innerHTML = '<div class="muted-sm">Đang tải dữ liệu tồn kho MISA &amp; Bình Dương…</div>';
+    return;
+  }
+  const low = !st.inStockByRule;
+  box.innerHTML = `
+    <div class="stock-total-row">
+      <strong style="font-size:15px">Tổng 2 kho: ${st.total.toLocaleString('vi-VN')}</strong>
+      <span class="stock-rule-tag ${low ? 'is-low' : ''}">${low ? `< ${st.threshold} ⇒ Hết hàng` : `≥ ${st.threshold} ⇒ Còn hàng`}</span>
+    </div>
+    <div class="stock-split-chips">
+      <span class="stock-chip stock-chip-dn ${st.daNang === 0 ? 'is-zero' : ''}">Kho Đà Nẵng: <b>${st.daNang.toLocaleString('vi-VN')}</b></span>
+      <span class="stock-chip stock-chip-bd ${st.bd === 0 ? 'is-zero' : ''}">Kho Bình Dương: <b>${st.bd.toLocaleString('vi-VN')}</b></span>
+    </div>
+    <small class="field-hint">Tồn MISA gốc: ${st.misa.toLocaleString('vi-VN')} · Tự động tính theo Kho Bình Dương &amp; Kho Đà Nẵng, không ghi đè thủ công.</small>
+  `;
+}
+
 function updatePricePreview() {
+  const priceMode = document.querySelector('input[name="priceSourceMode"]:checked')?.value || 'manual';
+  const isSheet = $('editMode').value === 'override';
+  if (isSheet && priceMode === 'auto') {
+    $('fPrice').disabled = true;
+    $('fContactPrice').disabled = true;
+    const webProd = state.productMap.get($('fProductId').value.trim());
+    $('pricePreview').textContent = `🤖 Dùng giá Drive Daily: ${webProd?.sheetPrice || 'Liên hệ'}`;
+    return;
+  }
+  $('fContactPrice').disabled = false;
   if ($('fContactPrice').checked) {
     $('fPrice').disabled = true;
-    $('pricePreview').textContent = 'Hiển thị: Liên hệ';
+    $('pricePreview').textContent = '✍️ Giá tự chỉnh: Liên hệ';
     return;
   }
   $('fPrice').disabled = false;
@@ -1124,31 +1249,26 @@ function updatePricePreview() {
 function updateEditorSaveLabel() {
   const syncChecked = $('fSyncToSheet')?.checked;
   const isSheet = $('editMode').value === 'override';
-  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
+  const priceMode = document.querySelector('input[name="priceSourceMode"]:checked')?.value || 'manual';
   if (syncChecked) {
-    $('editorSaveBtn').textContent = isSheet ? '☁ Lưu & Ghi đè lên Data sàn' : '☁ Lưu & Ghi vào Data sàn';
+    $('editorSaveBtn').textContent = isSheet ? '☁ Lưu & Ghi lên Data sàn' : '☁ Lưu & Ghi vào Data sàn';
   } else if (isSheet) {
-    $('editorSaveBtn').textContent = ctrlMode === 'auto' ? '✓ Lưu (Tự động theo Sheet)' : '✓ Lưu ghi đè (trên web)';
+    $('editorSaveBtn').textContent = priceMode === 'auto' ? '✓ Lưu (Dùng giá Drive Daily)' : '✓ Lưu giá tự chỉnh (trên web)';
   } else {
     $('editorSaveBtn').textContent = '✓ Lưu & Đăng bán';
   }
 }
 
-function applyControlModeUi() {
+function applyPriceSourceModeUi() {
   const isSheet = $('editMode').value === 'override';
-  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
-  $('syncControlBox').hidden = !isSheet || ctrlMode !== 'manual';
-  if (isSheet && ctrlMode === 'auto') {
-    $('fManualPrice').checked = false;
-    $('fManualStock').checked = false;
-    $('fWhDn').value = 'auto';
-    $('fWhBd').value = 'auto';
-  } else if (isSheet && ctrlMode === 'manual') {
-    if (!$('fManualPrice').checked && !$('fManualStock').checked) {
-      $('fManualPrice').checked = true;
-      $('fManualStock').checked = true;
-    }
+  const priceMode = document.querySelector('input[name="priceSourceMode"]:checked')?.value || 'manual';
+  if (isSheet && priceMode === 'auto') {
+    const webProd = state.productMap.get($('fProductId').value.trim());
+    const sp = webProd?.sheetPrice || 'Liên hệ';
+    $('fContactPrice').checked = sp === 'Liên hệ';
+    $('fPrice').value = sp === 'Liên hệ' ? '' : String(sp).replace(/[.đ\s]/g, '');
   }
+  updatePricePreview();
   updateEditorSaveLabel();
 }
 
@@ -1177,56 +1297,52 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
   $('fImageUrl').value = data.image || '';
   updateImagePreview(data.image || '');
 
-  // Status
-  let sellState = 'in_stock';
-  if (fromPool) {
-    sellState = data.availability === 'out_of_stock' ? 'out_of_stock' : 'in_stock';
-  } else if (webProd) {
-    sellState = webProd.sellState;
-  } else if (draft) {
-    sellState = draft.visible === false ? 'hidden' : draft.availability === 'out_of_stock' ? 'out_of_stock' : 'in_stock';
-  }
-  document.querySelectorAll('input[name="sellState"]').forEach(r => { r.checked = r.value === sellState; });
+  // Visibility (stock is ALWAYS calculated automatically from Kho Bình Dương & Kho Đà Nẵng)
+  const isHidden = webProd ? !webProd.visible : (draft ? draft.visible === false : false);
+  document.querySelectorAll('input[name="sellVisibility"]').forEach(r => {
+    r.checked = r.value === (isHidden ? 'hidden' : 'visible');
+  });
+  renderEditorStockSummary(data.productId || '');
 
-  // Price
+  // Price & Price Source Mode (Drive Daily vs Manual)
+  const isSheetProd = Boolean(webProd?.inSheet);
+  $('controlModeAutoCard').hidden = !isSheetProd;
+  const startManualPrice = !isSheetProd || webProd.priceMode === 'manual' || fromPool;
+  document.querySelectorAll('input[name="priceSourceMode"]').forEach(r => {
+    r.checked = r.value === (startManualPrice ? 'manual' : 'auto');
+  });
   const rawPrice = webProd
     ? webProd.resolvedPrice
     : (data.sellPrice || data.price || '');
   const isContact = rawPrice === 'Liên hệ';
   $('fContactPrice').checked = isContact;
   $('fPrice').value = isContact ? '' : String(rawPrice).replace(/[.đ\s]/g, '');
-  updatePricePreview();
 
-  // Sheet sync & manual override controls (available for ALL products)
-  const isSheetProd = Boolean(webProd?.inSheet);
-  $('controlModeAutoCard').hidden = !isSheetProd;
-  const startManual = !isSheetProd || webProd.source === 'override' || fromPool;
-  document.querySelectorAll('input[name="editControlMode"]').forEach(r => {
-    r.checked = r.value === (startManual ? 'manual' : 'auto');
-  });
-  $('syncControlBox').hidden = !isSheetProd || !startManual;
   if (isSheetProd) {
-    $('fManualPrice').checked = webProd.priceMode === 'manual' || fromPool || startManual;
-    $('fManualStock').checked = webProd.stockMode === 'manual' || fromPool || startManual;
+    $('driveDailyModeHint').textContent = `Giá Drive Daily hiện tại: ${webProd.sheetPrice || 'Liên hệ'} — tự động cập nhật mỗi ngày lúc 11h17.`;
     $('sheetPriceCompare').hidden = false;
-    $('sheetPriceCompare').textContent = `Giá tự động từ Google Sheet (Data sàn): ${webProd.sheetPrice || 'Liên hệ'}`;
+    let cmpText = `Giá Drive Daily hiện tại: ${webProd.sheetPrice || 'Liên hệ'}`;
+    if (webProd.priceMode === 'manual') {
+      cmpText += webProd.priceSourceKind === 'manual_drive'
+        ? ' · Đang dùng: ✍️ Giá tự chỉnh (đã ghi lên Drive)'
+        : ' · Đang dùng: ✍️ Giá tự chỉnh (chỉ trên web)';
+      if (webProd.drivePriceChangedAfterEdit) {
+        cmpText += ` · 🔔 Drive Daily vừa đổi từ ${webProd.sheetPriceAtEdit} → ${webProd.sheetPrice}`;
+      }
+    } else {
+      cmpText += ' · Đang nhận tự động theo Drive Daily';
+    }
+    $('sheetPriceCompare').textContent = cmpText;
   } else {
     $('sheetPriceCompare').hidden = true;
   }
-
-  // 2-warehouse manual override selectors
-  const wh = webProd?.warehouses || data.warehouses || {};
-  $('fWhDn').value = wh?.dn === 'in_stock' || wh?.dn === 'out_of_stock' ? wh.dn : 'auto';
-  $('fWhBd').value = wh?.bd === 'in_stock' || wh?.bd === 'out_of_stock' ? wh.bd : 'auto';
+  updatePricePreview();
 
   // Drive Data san sync controls
-  const stInfo = data.productId ? getStockInfo(data.productId) : {bd: 0};
   $('fSyncToSheet').checked = !isSheetProd && state.sheetSync?.autoSyncCustom !== false;
   $('fSyncToSheetLabel').innerHTML = isSheetProd
-    ? 'Ghi đè trực tiếp các thay đổi này ngược vào Google Drive <strong>Data sàn</strong> (tab <code>TuThem_GhiDe</code>) &amp; <strong>Backup 1</strong> khi lưu'
+    ? 'Ghi đè giá tự chỉnh &amp; thông tin sản phẩm này vào Google Drive <strong>Data sàn</strong> (tab <code>TuThem_GhiDe</code>) &amp; <strong>Backup 1</strong> khi lưu'
     : 'Tự động ghi đầy đủ sản phẩm tự thêm vào Google Drive <strong>Data sàn</strong> (tab <code>TuThem_GhiDe</code>) &amp; <strong>Backup 1</strong> (Hoạt chất, Chỉ định, Ảnh) khi lưu';
-  $('fBdStockOverride').value = (webProd?.bdStockOverride !== null && webProd?.bdStockOverride !== undefined) ? String(webProd.bdStockOverride) : '';
-  $('fBdStockOverride').placeholder = `Hiện tại trên Data sàn: ${stInfo.bd ?? 0}`;
 
   const syncChip = $('editorSheetSyncStatus');
   const ss = webProd?.sheetSync;
@@ -1240,7 +1356,7 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
     syncChip.classList.add('is-pending');
     syncChip.textContent = state.sheetSync?.configured ? 'Tự động ghi vào Data sàn khi lưu' : 'Sẽ đồng bộ sau khi nối Apps Script';
   } else {
-    syncChip.textContent = 'Đang có trên Data sàn (tích ô dưới để ghi đè vào Drive)';
+    syncChip.textContent = 'Đang có trên Data sàn (tích ô dưới nếu muốn ghi đè vào Drive)';
   }
 
   $('fNote').value = data.note || '';
@@ -1256,23 +1372,23 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
 
   // Headings & reset button
   if (webProd) {
-    $('editorHeading').textContent = `Chỉnh sửa / Ghi đè — #${webProd.productId}`;
+    $('editorHeading').textContent = `Chỉnh sửa giá & thông tin — #${webProd.productId}`;
     $('editorSubheading').textContent = webProd.inSheet
-      ? 'Bạn có thể tự chỉnh tay hoặc ghi đè tùy ý mọi thông tin trên web, và tùy chọn ghi ngược lên Google Drive Data sàn.'
-      : 'Sản phẩm tự thêm qua Seller Center — tự động cập nhật đầy đủ vào Google Drive Data sàn khi lưu.';
+      ? 'Có thể ghi đè giá bán hoặc dùng tự động theo Drive Daily; tồn kho luôn tự tính theo Kho Bình Dương & Kho Đà Nẵng.'
+      : 'Sản phẩm tự thêm qua Seller Center — tự động cập nhật vào Google Drive Data sàn; tồn kho tự tính theo 2 kho.';
     $('editorResetBtn').hidden = webProd.source === 'sheet';
-    $('editorResetBtn').textContent = webProd.inSheet ? '↺ Khôi phục theo Sheet' : '🗑 Xóa sản phẩm';
+    $('editorResetBtn').textContent = webProd.inSheet ? '↺ Khôi phục hoàn toàn theo Drive' : '🗑 Xóa sản phẩm';
   } else {
     $('editorHeading').textContent = fromPool ? 'Đăng bán sản phẩm từ kho có sẵn' : 'Thêm sản phẩm mới';
     $('editorSubheading').textContent = fromPool
-      ? 'Đã tự điền thông tin từ sản phẩm có sẵn. Kiểm tra lại rồi bấm Lưu để đăng lên web & cập nhật vào Data sàn.'
+      ? 'Đã tự điền thông tin từ sản phẩm có sẵn. Kiểm tra giá bán rồi bấm Lưu để đăng lên web & cập nhật vào Data sàn.'
       : 'Điền thông tin sản phẩm mới — tự động đăng lên web và ghi đầy đủ vào Google Drive Data sàn.';
     $('editorResetBtn').hidden = true;
   }
   updateEditorSaveLabel();
 
   setView('editor', {
-    customCrumb: ['Trang chủ', 'Sản phẩm', webProd ? `Chỉnh / Ghi đè #${webProd.productId}` : 'Thêm sản phẩm'],
+    customCrumb: ['Trang chủ', 'Sản phẩm', webProd ? `Chỉnh sửa #${webProd.productId}` : 'Thêm sản phẩm'],
   });
   if (fromPool) {
     setTimeout(() => { $('fPrice').focus(); $('fPrice').select(); }, 80);
@@ -1282,21 +1398,25 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
 function collectEditorPayload() {
   const productId = $('fProductId').value.trim();
   const mode = $('editMode').value === 'override' ? 'override' : 'custom';
-  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
-  const sellState = document.querySelector('input[name="sellState"]:checked')?.value || 'in_stock';
-  const visible = sellState !== 'hidden';
-  const availability = sellState === 'hidden' ? 'out_of_stock' : sellState;
+  const visible = (document.querySelector('input[name="sellVisibility"]:checked')?.value || 'visible') !== 'hidden';
+  const isSheetProd = mode === 'override';
+  const priceSourceMode = document.querySelector('input[name="priceSourceMode"]:checked')?.value || 'manual';
+  const priceMode = isSheetProd ? (priceSourceMode === 'manual' ? 'manual' : 'auto') : 'manual';
   const isContact = $('fContactPrice').checked;
   const priceRaw = isContact ? 'Liên hệ' : $('fPrice').value.trim();
-  const isSheetProd = mode === 'override';
-  const priceMode = isSheetProd ? (ctrlMode === 'manual' && $('fManualPrice').checked ? 'manual' : 'auto') : 'manual';
-  const stockMode = isSheetProd ? (ctrlMode === 'manual' && $('fManualStock').checked ? 'manual' : 'auto') : 'manual';
-  const whDn = $('fWhDn').value || 'auto';
-  const whBd = $('fWhBd').value || 'auto';
-  const warehouses = (whDn === 'auto' && whBd === 'auto') ? null : {dn: whDn, bd: whBd};
-  const bdRaw = $('fBdStockOverride').value.trim();
-  const bdStockOverride = bdRaw === '' ? null : Number(bdRaw);
   const departments = [...document.querySelectorAll('#fDepartments input[name="dept"]:checked')].map(cb => cb.value);
+
+  // Stock ALWAYS follows Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD).
+  const st = productId ? getStockInfo(productId) : null;
+  const customStockFields = (!isSheetProd && st)
+    ? {
+        availability: st.ruleState,
+        warehouses: {
+          dn: st.inStockByRule && st.daNang > 0 ? 'in_stock' : 'out_of_stock',
+          bd: st.inStockByRule && st.bd > 0 ? 'in_stock' : 'out_of_stock',
+        },
+      }
+    : {};
 
   return {
     draftId: $('editDraftId').value || undefined,
@@ -1311,10 +1431,8 @@ function collectEditorPayload() {
     origin: $('fOrigin').value.trim(),
     image: $('fImageUrl').value.trim(),
     visible,
-    availability,
-    warehouses,
-    bdStockOverride,
-    stockMode,
+    stockMode: 'auto',
+    ...customStockFields,
     priceMode,
     price: priceMode === 'manual' ? (priceRaw || 'Liên hệ') : '',
     note: $('fNote').value.trim(),
@@ -1610,12 +1728,19 @@ async function runLiveBatchPublish() {
       const chunk = items.slice(i, i + chunkSize).map(raw => {
         const existing = state.productMap.get(raw.productId);
         const mode = existing?.inSheet ? 'override' : 'custom';
+        const st = getStockInfo(raw.productId);
         const payload = {
           productId: raw.productId,
           mode,
           visible: raw.visible,
-          stockMode: mode === 'custom' || lockManual ? 'manual' : 'auto',
-          availability: raw.availability,
+          stockMode: 'auto',
+          ...(mode === 'custom' ? {
+            availability: st.ruleState,
+            warehouses: {
+              dn: st.inStockByRule && st.daNang > 0 ? 'in_stock' : 'out_of_stock',
+              bd: st.inStockByRule && st.bd > 0 ? 'in_stock' : 'out_of_stock',
+            },
+          } : {}),
           priceMode: mode === 'custom' || (lockManual && raw.sellPrice) ? 'manual' : 'auto',
           price: raw.sellPrice || (mode === 'custom' ? 'Liên hệ' : ''),
         };
@@ -1701,9 +1826,9 @@ function renderStockReport() {
   $('reportKpis').innerHTML = [
     {label: `Đủ hàng (Tổng ≥ ${state.minTotalStock})`, value: okRows.length, sub: `Tổng 2 kho: ${sumTotal.toLocaleString('vi-VN')} ĐV`, cls: 'kpi-green', filter: 'in_stock'},
     {label: `Hết hàng (Tổng < ${state.minTotalStock})`, value: lowRows.length, sub: `${low1to9} mã tồn 1–${state.minTotalStock - 1} · ${lowRows.length - low1to9} mã = 0`, cls: 'kpi-amber', filter: 'out_of_stock'},
-    {label: 'Kho Đà Nẵng (MISA − BD)', value: sumDaNang, sub: `${allRows.filter(r => r.daNang > 0).length} mã còn hàng tại ĐN`, cls: 'kpi-blue', filter: 'has_dn'},
-    {label: 'Kho BD (Sàn Miền Nam)', value: sumBd, sub: `${allRows.filter(r => r.bd > 0).length} mã còn hàng tại BD`, cls: 'kpi-brand', filter: 'has_bd'},
-    {label: 'Còn hàng nhờ Kho ĐN', value: savedRows.length, sub: `BD < ${state.minTotalStock} nhưng Kho ĐN bù đủ`, cls: '', filter: 'saved_by_dn'},
+    {label: 'Kho Đà Nẵng (MISA − BD)', value: sumDaNang, sub: `${allRows.filter(r => r.daNang > 0).length} mã còn hàng tại Đà Nẵng`, cls: 'kpi-blue', filter: 'has_dn'},
+    {label: 'Kho Bình Dương (BD)', value: sumBd, sub: `${allRows.filter(r => r.bd > 0).length} mã còn hàng tại Bình Dương`, cls: 'kpi-brand', filter: 'has_bd'},
+    {label: 'Còn hàng nhờ Kho ĐN', value: savedRows.length, sub: `Bình Dương < ${state.minTotalStock} nhưng Kho ĐN bù đủ`, cls: '', filter: 'saved_by_dn'},
   ].map(k => `
     <button type="button" class="kpi-card ${k.cls}" data-report-filter="${k.filter}">
       <span class="kpi-label">${esc(k.label)}</span>
@@ -1712,23 +1837,16 @@ function renderStockReport() {
     </button>
   `).join('');
 
-  const applyBtn = $('reportApplyRuleBtn');
-  applyBtn.textContent = mismatchRows.length
-    ? `⚡ Áp dụng Rule (< ${state.minTotalStock}) cho ${mismatchRows.length} mã lệch`
-    : `✓ Đã khớp Rule (< ${state.minTotalStock})`;
-  applyBtn.disabled = !state.misaLoaded || mismatchRows.length === 0;
-
   const searched = buildStockReportRows();
   const pills = [
     ['all', 'Tất cả SP web'],
     ['in_stock', `Còn hàng (≥ ${state.minTotalStock})`],
     ['out_of_stock', `Hết hàng (< ${state.minTotalStock})`],
     ['low_1_9', `Cận ngưỡng (1–${state.minTotalStock - 1})`],
-    ['has_dn', 'Có hàng Kho ĐN'],
-    ['has_bd', 'Có hàng Kho BD'],
-    ['saved_by_dn', 'Còn nhờ Kho ĐN'],
-    ['misa_lag', 'Lệch MISA < BD'],
-    ['mismatch', 'Lệch web ≠ Rule'],
+    ['has_dn', 'Có hàng Kho Đà Nẵng'],
+    ['has_bd', 'Có hàng Kho Bình Dương'],
+    ['saved_by_dn', 'Còn nhờ Kho Đà Nẵng'],
+    ['misa_lag', 'Lệch MISA < Bình Dương'],
   ];
   $('reportFilterPills').innerHTML = pills.map(([id, label]) => {
     const cnt = searched.filter(r => matchesReportFilter(r, id)).length;
@@ -1737,7 +1855,7 @@ function renderStockReport() {
     </button>`;
   }).join('');
 
-  $('reportSyncMeta').textContent = `MISA: ${state.misaUpdatedAt || '…'} · BD: ${formatDateTime(state.bdStocksUpdatedAt)}`;
+  $('reportSyncMeta').textContent = `MISA: ${state.misaUpdatedAt || '…'} · Kho Bình Dương: ${formatDateTime(state.bdStocksUpdatedAt)}`;
 
   const filtered = searched.filter(r => matchesReportFilter(r, state.reportFilter));
   filtered.sort((a, b) => {
@@ -1763,10 +1881,7 @@ function renderStockReport() {
       const rulePill = row.inStockByRule
         ? '<span class="pill pill-green">Còn hàng</span>'
         : `<span class="pill pill-red">Hết (&lt; ${row.threshold})</span>`;
-      const fixBtn = row.mismatch
-        ? `<button type="button" class="btn btn-primary btn-sm" data-report-fix="${esc(p.productId)}" data-target-state="${row.ruleState}">Đặt ${row.inStockByRule ? 'Đang bán' : 'Hết hàng'}</button>
-           <button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}">✎ Chỉnh / Ghi đè</button>`
-        : `<button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}">✎ Chỉnh / Ghi đè</button>`;
+      const fixBtn = `<button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}">✎ Chỉnh giá / TT</button>`;
       return `<tr>
         <td class="col-stt">${start + idx + 1}</td>
         <td class="col-product">
@@ -1778,16 +1893,17 @@ function renderStockReport() {
                 <button type="button" class="id-chip" data-copy-id="${esc(p.productId)}">ID: ${esc(p.productId)}</button>
                 ${p.brand ? `<span>${esc(p.brand)}</span>` : ''}
                 <span>· ${esc(p.resolvedPrice)}</span>
+                <span class="price-src-badge ${p.priceSourceKind === 'drive_daily' ? 'price-src-drive' : p.priceSourceKind === 'manual_drive' ? 'price-src-manual-drive' : 'price-src-manual'}">${p.priceSourceKind === 'drive_daily' ? 'Drive Daily' : 'Tự chỉnh'}</span>
               </div>
             </div>
           </div>
         </td>
         <td class="num-cell ${row.misa > 0 ? 'is-misa' : 'is-zero'}">${row.misa.toLocaleString('vi-VN')}</td>
-        <td class="num-cell ${row.daNang > 0 ? 'is-dn' : 'is-zero'}" title="MISA (${row.misa}) − BD (${row.bd})">${row.daNang.toLocaleString('vi-VN')}${row.misaLag ? '<div class="muted-sm" style="color:#b91c1c">MISA &lt; BD</div>' : ''}</td>
+        <td class="num-cell ${row.daNang > 0 ? 'is-dn' : 'is-zero'}" title="MISA (${row.misa}) − Bình Dương (${row.bd})">${row.daNang.toLocaleString('vi-VN')}${row.misaLag ? '<div class="muted-sm" style="color:#b91c1c">MISA &lt; BD</div>' : ''}</td>
         <td class="num-cell ${row.bd > 0 ? 'is-bd' : 'is-zero'}">${row.bd.toLocaleString('vi-VN')}</td>
         <td>${stockComboHtml(p, {showBar: true})}</td>
         <td>${rulePill}</td>
-        <td>${statusBadge(p)}</td>
+        <td>${p.visible ? '<span class="pill pill-green">Đang hiển thị</span>' : '<span class="pill pill-slate">Đã ẩn</span>'}</td>
         <td class="col-actions"><div class="row-actions">${fixBtn}</div></td>
       </tr>`;
     }).join('');
@@ -2339,12 +2455,6 @@ function bindEvents() {
       return;
     }
 
-    const misaReopenBtn = e.target.closest('[data-misa-reopen]');
-    if (misaReopenBtn) {
-      await saveQuickStatus(misaReopenBtn.dataset.misaReopen, 'in_stock');
-      return;
-    }
-
     const reportFilterBtn = e.target.closest('[data-report-filter]');
     if (reportFilterBtn) {
       state.reportFilter = reportFilterBtn.dataset.reportFilter;
@@ -2353,10 +2463,9 @@ function bindEvents() {
       return;
     }
 
-    const reportFixBtn = e.target.closest('[data-report-fix]');
-    if (reportFixBtn) {
-      await saveQuickStatus(reportFixBtn.dataset.reportFix, reportFixBtn.dataset.targetState);
-      renderStockReport();
+    const useDrivePriceBtn = e.target.closest('[data-use-drive-price]');
+    if (useDrivePriceBtn) {
+      await revertProductPriceToDrive(useDrivePriceBtn.dataset.useDrivePrice);
       return;
     }
 
@@ -2437,6 +2546,20 @@ function bindEvents() {
         await pushProductsToSheetUi(ids);
         state.selectedIds.clear();
         renderProductList();
+        return;
+      }
+      if (action === 'use_drive_price') {
+        if (!confirm(`Chuyển ${ids.length} sản phẩm đã chọn về dùng giá tự động theo Drive Daily?`)) return;
+        try {
+          const res = await apiPost('/seller/product/bulk', {action: 'use_drive_price', productIds: ids});
+          for (const saved of res.items || []) state.overrides[saved.productId] = saved;
+          state.selectedIds.clear();
+          state.overlayVersion = res.overlayVersion;
+          state.overlayUpdatedAt = res.overlayUpdatedAt;
+          rebuildProducts();
+          renderProductList();
+          toast(`🤖 Đã chuyển ${res.count} sản phẩm về dùng giá Drive Daily.`);
+        } catch (err) { toast(err.message, 'err'); }
         return;
       }
       if (action === 'reset') {
@@ -2540,9 +2663,9 @@ function bindEvents() {
       updateBulkBar();
       return;
     }
-    const sel = e.target.closest('[data-quick-status]');
-    if (sel) {
-      await saveQuickStatus(sel.dataset.quickStatus, sel.value);
+    const visSel = e.target.closest('[data-quick-visibility]');
+    if (visSel) {
+      await saveQuickVisibility(visSel.dataset.quickVisibility, visSel.value !== 'hidden');
     }
   });
 
@@ -2607,8 +2730,14 @@ function bindEvents() {
           productId: code,
           mode,
           visible: true,
-          stockMode: 'manual',
-          availability: st.inStockByRule ? 'in_stock' : 'out_of_stock',
+          stockMode: 'auto',
+          ...(mode === 'custom' ? {
+            availability: st.ruleState,
+            warehouses: {
+              dn: st.inStockByRule && st.daNang > 0 ? 'in_stock' : 'out_of_stock',
+              bd: st.inStockByRule && st.bd > 0 ? 'in_stock' : 'out_of_stock',
+            },
+          } : {}),
         };
         if (mode === 'custom') {
           payload.name = item.name;
@@ -2727,42 +2856,6 @@ function bindEvents() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast(`Đã xuất báo cáo tồn 2 kho (${rows.length} sản phẩm).`);
   });
-  $('reportApplyRuleBtn').addEventListener('click', async () => {
-    const mismatched = getRuleMismatchedProducts();
-    if (!mismatched.length) { toast('Tất cả sản phẩm đã khớp quy tắc tồn kho.'); return; }
-    const ok = confirm(`Cập nhật trạng thái Còn hàng / Hết hàng theo quy tắc 2 kho (Kho Đà Nẵng + Kho BD < ${state.minTotalStock} ⇒ Hết hàng) cho ${mismatched.length} sản phẩm lên antinpharma.vn?`);
-    if (!ok) return;
-    const btn = $('reportApplyRuleBtn');
-    btn.disabled = true;
-    try {
-      const batch = mismatched.map(p => {
-        const st = getStockInfo(p.productId);
-        return {
-          productId: p.productId,
-          mode: p.inSheet ? 'override' : 'custom',
-          ...(p.inSheet ? {} : {name: p.name}),
-          visible: true,
-          stockMode: 'manual',
-          availability: st.ruleState,
-        };
-      });
-      let done = 0;
-      for (let i = 0; i < batch.length; i += 200) {
-        const res = await apiPost('/seller/product/bulk', {action: 'upsert_batch', items: batch.slice(i, i + 200)});
-        for (const saved of res.items || []) state.overrides[saved.productId] = saved;
-        state.overlayVersion = res.overlayVersion;
-        state.overlayUpdatedAt = res.overlayUpdatedAt;
-        done += res.count || 0;
-      }
-      rebuildProducts();
-      renderStockReport();
-      toast(`Đã đồng bộ trạng thái cho ${done} sản phẩm theo Rule tồn 2 kho (< ${state.minTotalStock})!`);
-    } catch (err) {
-      toast(err.message, 'err');
-    } finally {
-      btn.disabled = false;
-    }
-  });
 
   // Pharma brand banner manager events
   $('addBannerBtn').addEventListener('click', () => { resetBannerForm(); $('bnBrand').focus(); });
@@ -2825,49 +2918,33 @@ function bindEvents() {
   });
 
   // Editor interactions
-  const activateManualOverride = () => {
+  const activateManualPrice = () => {
     if ($('editMode').value === 'override') {
-      const manualRadio = document.querySelector('input[name="editControlMode"][value="manual"]');
+      const manualRadio = document.querySelector('input[name="priceSourceMode"][value="manual"]');
       if (manualRadio && !manualRadio.checked) {
         manualRadio.checked = true;
-        applyControlModeUi();
+        applyPriceSourceModeUi();
       }
     }
   };
-  document.querySelectorAll('input[name="editControlMode"]').forEach(r => {
-    r.addEventListener('change', applyControlModeUi);
+  document.querySelectorAll('input[name="priceSourceMode"]').forEach(r => {
+    r.addEventListener('change', applyPriceSourceModeUi);
   });
   $('fSyncToSheet').addEventListener('change', updateEditorSaveLabel);
-  ['fName', 'fBrand', 'fCategory', 'fSpec', 'fActive', 'fIndication', 'fImageUrl', 'fGroup'].forEach(id => {
-    $(id)?.addEventListener('input', activateManualOverride);
-    $(id)?.addEventListener('change', activateManualOverride);
-  });
-  ['fWhDn', 'fWhBd'].forEach(id => {
-    $(id)?.addEventListener('change', () => {
-      activateManualOverride();
-      if ($('editMode').value === 'override' && ($(id).value !== 'auto')) $('fManualStock').checked = true;
-    });
-  });
+  $('fProductId').addEventListener('input', e => renderEditorStockSummary(e.target.value));
 
   $('generateIdBtn').addEventListener('click', () => {
     $('fProductId').value = generateNextCustomId();
+    renderEditorStockSummary($('fProductId').value);
     $('fName').focus();
   });
   $('fPrice').addEventListener('input', () => {
-    activateManualOverride();
-    if ($('editMode').value === 'override') $('fManualPrice').checked = true;
+    activateManualPrice();
     updatePricePreview();
   });
   $('fContactPrice').addEventListener('change', () => {
-    activateManualOverride();
-    if ($('editMode').value === 'override') $('fManualPrice').checked = true;
+    activateManualPrice();
     updatePricePreview();
-  });
-  document.querySelectorAll('input[name="sellState"]').forEach(r => {
-    r.addEventListener('change', () => {
-      activateManualOverride();
-      if ($('editMode').value === 'override') $('fManualStock').checked = true;
-    });
   });
   $('fImageUrl').addEventListener('input', e => updateImagePreview(e.target.value));
   $('clearImageBtn').addEventListener('click', () => {
@@ -2930,9 +3007,6 @@ function bindEvents() {
       if (payload.draftId) state.drafts = state.drafts.filter(d => d.draftId !== payload.draftId);
       state.overlayVersion = res.overlayVersion;
       state.overlayUpdatedAt = res.overlayUpdatedAt;
-      if (payload.bdStockOverride !== null && Number.isInteger(payload.bdStockOverride)) {
-        state.bdStocks[res.item.productId] = payload.bdStockOverride;
-      }
       rebuildProducts();
       const ssr = res.sheetSyncResult;
       if (ssr?.ok) {

@@ -217,7 +217,6 @@ export function buildSheetSyncPayloadItem(productId, {
   workerOrigin = '',
   storefrontOrigin = 'https://antinpharma.vn',
   overwriteExisting = true,
-  bdStockOverride = null,
 } = {}) {
   const id = String(productId);
   const name = item?.name || base?.name || '';
@@ -231,13 +230,11 @@ export function buildSheetSyncPayloadItem(productId, {
     : (sheetPrices?.[id] || base?.price || 'Liên hệ');
   const priceVnd = parseVndNumber(priceText);
   const priceThousands = priceVnd ? Number((priceVnd / 1000).toFixed(3)) : '';
-  const availability = (item && (item.mode === 'custom' || item.stockMode === 'manual') && item.availability)
-    ? item.availability
-    : (base?.availability || 'in_stock');
-  let bdStock = 0;
-  if (Number.isInteger(bdStockOverride) && bdStockOverride >= 0) bdStock = bdStockOverride;
-  else if (Number.isInteger(item?.bdStockOverride) && item.bdStockOverride >= 0) bdStock = item.bdStockOverride;
-  else if (bdStocks && Object.hasOwn(bdStocks, id) && Number.isInteger(bdStocks[id])) bdStock = bdStocks[id];
+  // Stock ALWAYS follows Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD), never manual override.
+  const availability = base?.availability || item?.availability || 'in_stock';
+  const bdStock = (bdStocks && Object.hasOwn(bdStocks, id) && Number.isInteger(bdStocks[id]) && bdStocks[id] >= 0)
+    ? bdStocks[id]
+    : 0;
 
   let imageUrl = item?.image || base?.image || '';
   if (imageUrl.startsWith('/media/') && workerOrigin) imageUrl = `${workerOrigin}${imageUrl}`;
@@ -258,7 +255,7 @@ export function buildSheetSyncPayloadItem(productId, {
     active,
     indication,
     imageUrl,
-    modeLabel: item?.mode === 'custom' ? 'Tự thêm' : 'Ghi đè',
+    modeLabel: item?.mode === 'custom' ? 'Tự thêm' : 'Ghi đè giá/TT',
     overwriteExisting: Boolean(overwriteExisting),
   };
 }
@@ -332,7 +329,7 @@ function toPublicBanner(banner, workerOrigin = '') {
   };
 }
 
-export function validateSellerItem(body, existing = null) {
+export function validateSellerItem(body, existing = null, {sheetPrice = ''} = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new SellerError('Thiếu thông tin sản phẩm.');
   }
@@ -340,16 +337,18 @@ export function validateSellerItem(body, existing = null) {
   const mode = body.mode === 'custom' || (!body.mode && existing?.mode === 'custom') ? 'custom' : 'override';
   const visible = body.visible !== undefined ? Boolean(body.visible) : (existing?.visible ?? true);
 
-  let stockMode = body.stockMode === 'auto' || body.stockMode === 'manual'
-    ? body.stockMode
-    : (existing?.stockMode ?? (mode === 'custom' ? 'manual' : 'auto'));
-  if (mode === 'custom') stockMode = 'manual';
-
-  let availability = body.availability !== undefined ? body.availability : (existing?.availability ?? (mode === 'custom' ? 'in_stock' : null));
-  if (availability === '' || availability === null) {
-    availability = stockMode === 'manual' ? 'in_stock' : null;
-  } else if (!VALID_AVAILABILITY.has(availability)) {
-    throw new SellerError('Trạng thái tồn kho không hợp lệ.');
+  // Stock & 2-warehouse status ALWAYS follow Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD).
+  // Overrides on existing Sheet products NEVER override stock; custom products carry 2-warehouse computed status until next daily sync.
+  const stockMode = 'auto';
+  let availability = null;
+  let warehouses = null;
+  if (mode === 'custom') {
+    const rawAvail = body.availability !== undefined ? body.availability : (existing?.availability ?? 'in_stock');
+    if (rawAvail && !VALID_AVAILABILITY.has(rawAvail)) {
+      throw new SellerError('Trạng thái tồn kho không hợp lệ.');
+    }
+    availability = rawAvail || 'in_stock';
+    warehouses = validateWarehousesOverride(body.warehouses, existing?.warehouses || null);
   }
 
   let priceMode = body.priceMode === 'auto' || body.priceMode === 'manual'
@@ -362,6 +361,18 @@ export function validateSellerItem(body, existing = null) {
     const rawPrice = body.price !== undefined ? body.price : existing?.price;
     price = formatPriceVnd(rawPrice, false);
   }
+
+  const now = new Date().toISOString();
+  const prevPriceMode = existing?.priceMode || 'auto';
+  const prevPrice = existing?.price || '';
+  const priceChanged = priceMode !== prevPriceMode || (priceMode === 'manual' && price !== prevPrice);
+  const priceUpdatedAt = priceChanged ? now : (existing?.priceUpdatedAt || (priceMode === 'manual' ? (existing?.updatedAt || now) : null));
+  const sheetPriceAtEdit = priceMode === 'manual'
+    ? (priceChanged ? (cleanLine(sheetPrice, 40) || existing?.sheetPriceAtEdit || '') : (existing?.sheetPriceAtEdit || cleanLine(sheetPrice, 40)))
+    : '';
+  const priceSyncedAt = priceMode === 'manual'
+    ? (priceChanged ? null : (existing?.priceSyncedAt || null))
+    : null;
 
   const name = body.name !== undefined ? cleanLine(body.name, 220) : (existing?.name || '');
   if (mode === 'custom' && name.length < 2) {
@@ -389,10 +400,7 @@ export function validateSellerItem(body, existing = null) {
   const origin = body.origin !== undefined ? cleanLine(body.origin, 80) : (existing?.origin || '');
   const skuCode = body.skuCode !== undefined ? cleanLine(body.skuCode, 80) : (existing?.skuCode || '');
   const note = body.note !== undefined ? cleanText(body.note, 1000) : (existing?.note || '');
-  const warehouses = validateWarehousesOverride(body.warehouses, existing?.warehouses || null);
-  const bdStockOverride = validateOptionalBdStock(body.bdStockOverride, existing?.bdStockOverride ?? null);
   const sheetSync = existing?.sheetSync || null;
-  const now = new Date().toISOString();
 
   return {
     productId,
@@ -401,9 +409,12 @@ export function validateSellerItem(body, existing = null) {
     stockMode,
     availability,
     warehouses,
-    bdStockOverride,
+    bdStockOverride: null,
     priceMode,
     price,
+    priceUpdatedAt,
+    sheetPriceAtEdit,
+    priceSyncedAt,
     name,
     brand,
     category,
@@ -431,15 +442,18 @@ export function toPublicOverlayItem(item, workerOrigin = '') {
     productId: item.productId,
     mode: item.mode,
     visible: item.visible !== false,
-    stockMode: item.stockMode || (item.mode === 'custom' ? 'manual' : 'auto'),
+    stockMode: 'auto',
     updatedAt: item.updatedAt,
   };
-  if (out.stockMode === 'manual' && item.availability) out.availability = item.availability;
-  if (item.warehouses && typeof item.warehouses === 'object') {
-    const wh = {};
-    if (item.warehouses.dn === 'in_stock' || item.warehouses.dn === 'out_of_stock') wh.dn = item.warehouses.dn;
-    if (item.warehouses.bd === 'in_stock' || item.warehouses.bd === 'out_of_stock') wh.bd = item.warehouses.bd;
-    if (Object.keys(wh).length) out.warehouses = wh;
+  // Only brand-new custom products (not yet in base catalogue.js) carry 2-warehouse computed stock status.
+  if (item.mode === 'custom') {
+    if (item.availability) out.availability = item.availability;
+    if (item.warehouses && typeof item.warehouses === 'object') {
+      const wh = {};
+      if (item.warehouses.dn === 'in_stock' || item.warehouses.dn === 'out_of_stock') wh.dn = item.warehouses.dn;
+      if (item.warehouses.bd === 'in_stock' || item.warehouses.bd === 'out_of_stock') wh.bd = item.warehouses.bd;
+      if (Object.keys(wh).length) out.warehouses = wh;
+    }
   }
   if (item.name) out.name = item.name;
   if (item.brand) out.brand = item.brand;
@@ -454,7 +468,7 @@ export function toPublicOverlayItem(item, workerOrigin = '') {
   }
   if (item.group) out.group = item.group;
   if (Array.isArray(item.departments) && item.departments.length) out.departments = item.departments;
-  // NEVER include price, priceMode, note, bdStockOverride, sheetSync, or internal skuCode in public overlay.
+  // NEVER include price, priceMode, priceUpdatedAt, sheetPriceAtEdit, note, sheetSync, or internal skuCode in public overlay.
   return out;
 }
 
@@ -484,16 +498,7 @@ export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices 
     const next = {...base};
     if (over) {
       if (over.visible !== undefined) next.visible = over.visible !== false;
-      if ((over.mode === 'custom' || over.stockMode === 'manual') && over.availability) {
-        next.availability = over.availability;
-      }
-      if (over.warehouses && typeof over.warehouses === 'object') {
-        const baseWh = next.warehouses || {dn: next.availability === 'in_stock' ? 'in_stock' : 'out_of_stock', bd: 'out_of_stock'};
-        next.warehouses = {
-          dn: over.warehouses.dn === 'in_stock' || over.warehouses.dn === 'out_of_stock' ? over.warehouses.dn : baseWh.dn,
-          bd: over.warehouses.bd === 'in_stock' || over.warehouses.bd === 'out_of_stock' ? over.warehouses.bd : baseWh.bd,
-        };
-      }
+      // Stock availability & 2-warehouse status ALWAYS come from Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD).
       for (const field of ['name', 'brand', 'category', 'spec', 'active', 'indication']) {
         if (over[field]) next[field] = over[field];
       }
@@ -786,14 +791,13 @@ async function syncProductsToDriveSheet({
   const resById = new Map((Array.isArray(responseData.results) ? responseData.results : []).map(r => [String(r.productId), r]));
   const updatedItems = [];
   await state.blockConcurrencyWhile(async () => {
-    let stocksDirty = false;
-    const currentStocks = stockRecord?.bdStocks ? {...stockRecord.bdStocks} : {};
     for (const row of payloadItems) {
       const receipt = resById.get(row.productId) || {};
       const existing = await storage.get('seller:item:' + row.productId);
       if (existing) {
         const updated = {
           ...existing,
+          ...(existing.priceMode === 'manual' ? {priceSyncedAt: now} : {}),
           sheetSync: {
             status: 'synced',
             syncedAt: now,
@@ -809,18 +813,6 @@ async function syncProductsToDriveSheet({
         await storage.put('seller:item:' + row.productId, updated);
         updatedItems.push(updated);
       }
-      if (Number.isInteger(row.bdStock) && row.bdStock >= 0 && currentStocks[row.productId] !== row.bdStock) {
-        currentStocks[row.productId] = row.bdStock;
-        stocksDirty = true;
-      }
-    }
-    if (stocksDirty) {
-      await storage.put('stocks:current', {
-        version: 1,
-        updatedAt: now,
-        count: Object.keys(currentStocks).length,
-        bdStocks: currentStocks,
-      });
     }
   });
 
@@ -1176,8 +1168,12 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   if (path === '/seller/product/save') {
     const productId = validateProductId(body?.productId);
     const result = await state.blockConcurrencyWhile(async () => {
-      const existing = await storage.get('seller:item:' + productId);
-      const item = validateSellerItem(body, existing);
+      const [existing, priceRecord] = await Promise.all([
+        storage.get('seller:item:' + productId),
+        storage.get('prices:current'),
+      ]);
+      const sheetPrice = priceRecord?.prices?.[productId] || '';
+      const item = validateSellerItem(body, existing, {sheetPrice});
       await storage.put('seller:item:' + item.productId, item);
       if (body?.draftId && /^[A-Za-z0-9_-]{1,64}$/.test(String(body.draftId))) {
         await storage.delete('seller:draft:' + body.draftId);
@@ -1198,9 +1194,6 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         fetchCatalogue,
         workerOrigin,
         overwriteExisting: body?.overwriteSheet !== false,
-        bdStockOverrides: body?.bdStockOverride !== undefined && body?.bdStockOverride !== '' && body?.bdStockOverride !== null
-          ? {[result.item.productId]: body.bdStockOverride}
-          : null,
         throwIfUnconfigured: false,
       });
       if (sheetSyncResult?.items?.[0]) finalItem = sheetSyncResult.items[0];
@@ -1231,11 +1224,13 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         throw new SellerError(`Mỗi lượt cập nhật hàng loạt cần từ 1 đến ${MAX_BULK_ITEMS} sản phẩm.`);
       }
       const result = await state.blockConcurrencyWhile(async () => {
+        const priceRecord = await storage.get('prices:current');
+        const sheetPrices = priceRecord?.prices || {};
         const saved = [];
         for (const raw of rawItems) {
           const id = validateProductId(raw?.productId);
           const existing = await storage.get('seller:item:' + id);
-          const item = validateSellerItem(raw, existing);
+          const item = validateSellerItem(raw, existing, {sheetPrice: sheetPrices[id] || ''});
           await storage.put('seller:item:' + item.productId, item);
           saved.push(item);
         }
@@ -1289,23 +1284,32 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       return json({ok: true, count: ids.length, overlayVersion: meta.version, overlayUpdatedAt: meta.updatedAt});
     }
 
+    if (action === 'use_drive_price') {
+      const result = await state.blockConcurrencyWhile(async () => {
+        const saved = [];
+        for (const id of ids) {
+          const existing = await storage.get('seller:item:' + id);
+          if (!existing || existing.mode === 'custom') continue;
+          const item = validateSellerItem({productId: id, mode: 'override', priceMode: 'auto', price: ''}, existing);
+          await storage.put('seller:item:' + id, item);
+          saved.push(item);
+        }
+        const meta = saved.length ? await bumpOverlayMeta(storage) : ((await storage.get('seller:meta')) || {version: 0, updatedAt: null});
+        return {saved, meta};
+      });
+      return json({ok: true, count: result.saved.length, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    }
+
     if (action === 'set_status') {
       const status = cleanLine(body?.status, 30);
-      if (!['in_stock', 'out_of_stock', 'hidden', 'visible'].includes(status)) {
-        throw new SellerError('Trạng thái cập nhật hàng loạt không hợp lệ.');
+      if (!['hidden', 'visible'].includes(status)) {
+        throw new SellerError('Tồn kho luôn được tính tự động theo Kho Bình Dương và Kho Đà Nẵng; chỉ hỗ trợ bật hoặc ẩn hiển thị sản phẩm.');
       }
       const result = await state.blockConcurrencyWhile(async () => {
         const saved = [];
         for (const id of ids) {
           const existing = await storage.get('seller:item:' + id);
-          const patch = {productId: id, mode: existing?.mode || 'override'};
-          if (status === 'hidden') patch.visible = false;
-          else if (status === 'visible') patch.visible = true;
-          else {
-            patch.visible = true;
-            patch.stockMode = 'manual';
-            patch.availability = status;
-          }
+          const patch = {productId: id, mode: existing?.mode || 'override', visible: status !== 'hidden'};
           const item = validateSellerItem(patch, existing);
           await storage.put('seller:item:' + id, item);
           saved.push(item);
@@ -1319,10 +1323,16 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     if (action === 'set_price') {
       const formatted = formatPriceVnd(body?.price, false);
       const result = await state.blockConcurrencyWhile(async () => {
+        const priceRecord = await storage.get('prices:current');
+        const sheetPrices = priceRecord?.prices || {};
         const saved = [];
         for (const id of ids) {
           const existing = await storage.get('seller:item:' + id);
-          const item = validateSellerItem({productId: id, mode: existing?.mode || 'override', priceMode: 'manual', price: formatted}, existing);
+          const item = validateSellerItem(
+            {productId: id, mode: existing?.mode || 'override', priceMode: 'manual', price: formatted},
+            existing,
+            {sheetPrice: sheetPrices[id] || ''}
+          );
           await storage.put('seller:item:' + id, item);
           saved.push(item);
         }
@@ -1355,7 +1365,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
             mode: existing?.mode || 'override',
             priceMode: 'manual',
             price: nextNum,
-          }, existing);
+          }, existing, {sheetPrice: sheetPrices[id] || ''});
           await storage.put('seller:item:' + id, item);
           saved.push(item);
         }

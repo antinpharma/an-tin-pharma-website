@@ -480,23 +480,26 @@ test('syncImages allows Seller Center media host URLs and still rejects arbitrar
   }
 });
 
-test('mergeManualDataSanRows merges TuThem_GhiDe additions and overrides into Data san without touching check IMPORTRANGE', () => {
+test('mergeManualDataSanRows appends brand-new TuThem_GhiDe products while preserving Drive Daily price and Kho BD stock on existing rows', () => {
   const dsValues = [
     ['Update: 11h 20/12'],
     ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng'],
-    [1146, 'MIENNAM', 'Klenzit Old', 'Glenmark', 'Thuốc kê đơn', 113, 0],
+    [1146, 'MIENNAM', 'Klenzit Daily', 'Glenmark', 'Thuốc kê đơn', 113, 15],
   ];
   const manualValues = [
     ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng', 'Hoạt chất', 'Chỉ định', 'link ảnh URL', 'Quy cách', 'Chế độ', 'Trạng thái', 'Cập nhật lúc'],
-    [2001870, 'MIENNAM', 'Ameflu Day Time OPV (H/120v)', 'OPV', 'Thuốc kê đơn', 104.8, 12, 'Paracetamol', 'Cảm cúm', '', 'Hộp', 'Tự thêm', 'in_stock', '2026-12-20T02:00:00Z'],
-    [1146, 'MIENNAM', 'Klenzit-C Override', 'Glenmark', 'Thuốc kê đơn', 125.5, 20, '', '', '', 'Tuýp 15g', 'Ghi đè', 'in_stock', '2026-12-20T02:00:00Z'],
+    [2001870, 'MIENNAM', 'Ameflu Day Time OPV (H/120v)', 'OPV', 'Thuốc kê đơn', 104.8, 99, 'Paracetamol', 'Cảm cúm', '', 'Hộp', 'Tự thêm', 'in_stock', '2026-12-20T02:00:00Z'],
+    [1146, 'MIENNAM', 'Klenzit-C Override', 'Glenmark', 'Thuốc kê đơn', 125.5, 999, '', '', '', 'Tuýp 15g', 'Ghi đè giá/TT', 'in_stock', '2026-12-20T02:00:00Z'],
   ];
-  const { values, manualExtras, manualIds } = mergeManualDataSanRows(dsValues, manualValues);
+  const { values, manualExtras } = mergeManualDataSanRows(dsValues, manualValues);
   assert.equal(values.length, 4);
-  assert.equal(values[2][2], 'Klenzit-C Override');
-  assert.equal(values[2][5], 125.5);
+  // Existing row 1146 preserves Drive Daily price (113) and real Kho BD stock (15)!
+  assert.equal(values[2][5], 113);
+  assert.equal(values[2][6], 15);
+  // Brand-new product 2001870 is appended with its price (104.8) and BD stock = 0 (never manual 99)!
   assert.equal(values[3][0], '2001870');
   assert.equal(values[3][5], 104.8);
+  assert.equal(values[3][6], 0);
   assert.equal(manualExtras.get('2001870').spec, 'Hộp');
-  assert.equal(manualIds.has('2001870'), true);
+  assert.equal(manualExtras.get('1146').spec, 'Tuýp 15g');
 });

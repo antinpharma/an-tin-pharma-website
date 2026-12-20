@@ -1142,20 +1142,7 @@ function applyCatalogOverlay(baseList,overlayItems){
     if(!over) return base;
     const next={...base};
     if(over.visible!==undefined) next.visible=over.visible!==false;
-    if((over.mode==='custom'||over.stockMode==='manual')&&over.availability) next.availability=over.availability;
-    if(over.warehouses && typeof over.warehouses==='object'){
-      const baseWh=next.warehouses || {dn:next.availability==='in_stock'?'in_stock':'out_of_stock',bd:'out_of_stock'};
-      next.warehouses={
-        dn:over.warehouses.dn==='in_stock'||over.warehouses.dn==='out_of_stock'?over.warehouses.dn:baseWh.dn,
-        bd:over.warehouses.bd==='in_stock'||over.warehouses.bd==='out_of_stock'?over.warehouses.bd:baseWh.bd,
-      };
-    }else if((over.mode==='custom'||over.stockMode==='manual')&&over.availability){
-      if(over.availability==='out_of_stock'){
-        next.warehouses={dn:'out_of_stock',bd:'out_of_stock'};
-      }else if(next.warehouses && next.warehouses.dn!=='in_stock' && next.warehouses.bd!=='in_stock'){
-        next.warehouses={dn:'in_stock',bd:'out_of_stock'};
-      }
-    }
+    // Stock availability & 2-warehouse status ALWAYS come from Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD) calculation.
     for(const field of ['name','brand','category','spec','active','indication']){
       if(over[field]) next[field]=over[field];
     }

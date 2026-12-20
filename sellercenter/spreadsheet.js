@@ -395,7 +395,7 @@ export function normalizeImportRows(rows = [], mapping = {}, options = {}) {
 }
 
 export function exportProductsToCsv(products = []) {
-  const headers = ['product_id', 'product_name', 'brand', 'product_category', 'spec', 'price', 'ton_misa', 'ton_kho_da_nang', 'ton_kho_bd', 'tong_ton', 'quy_tac_ton_10', 'status', 'source', 'active', 'indication', 'image_url'];
+  const headers = ['product_id', 'product_name', 'brand', 'product_category', 'spec', 'price', 'nguon_gia', 'gia_drive_daily', 'ton_misa', 'ton_kho_da_nang', 'ton_kho_bd', 'tong_ton', 'quy_tac_ton_10', 'status', 'source', 'active', 'indication', 'image_url'];
   const escapeCell = value => {
     const str = String(value ?? '');
     if (/[",\r\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
@@ -403,15 +403,16 @@ export function exportProductsToCsv(products = []) {
   };
   const lines = [headers.join(',')];
   for (const p of products) {
-    const status = !p.visible ? 'Ngưng bán' : p.availability === 'out_of_stock' ? 'Tạm hết hàng' : 'Đang bán';
+    const status = !p.visible ? 'Ngưng bán (Ẩn)' : p.availability === 'out_of_stock' ? 'Hết hàng (<10)' : 'Còn hàng';
     const misa = Number.isFinite(p.misaStock) ? p.misaStock : '';
     const daNang = Number.isFinite(p.daNangStock) ? p.daNangStock : '';
     const bd = Number.isFinite(p.bdStock) ? p.bdStock : '';
     const total = Number.isFinite(p.totalStock) ? p.totalStock : '';
-    const ruleStatus = Number.isFinite(p.totalStock) ? (p.totalStock < 10 ? 'Hết hàng (<10)' : `Còn hàng (Đà Nẵng: ${daNang} | BD: ${bd})`) : '';
+    const ruleStatus = Number.isFinite(p.totalStock) ? (p.totalStock < 10 ? 'Hết hàng (<10)' : `Còn hàng (Đà Nẵng: ${daNang} | Bình Dương: ${bd})`) : '';
+    const priceSourceLabel = p.priceSourceLabel || (p.priceMode === 'manual' ? 'Giá tự chỉnh' : 'Giá Drive Daily');
     const row = [
       p.productId, p.name, p.brand, p.category, p.spec,
-      p.resolvedPrice || 'Liên hệ', misa, daNang, bd, total, ruleStatus, status, p.sourceLabel || '',
+      p.resolvedPrice || 'Liên hệ', priceSourceLabel, p.sheetPrice || '', misa, daNang, bd, total, ruleStatus, status, p.sourceLabel || '',
       p.active, p.indication, p.image,
     ];
     lines.push(row.map(escapeCell).join(','));

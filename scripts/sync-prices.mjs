@@ -98,53 +98,42 @@ export function updateCatalogue(products,values,multiplier,fallbacks={}){
 
 export function mergeManualDataSanRows(dataSanValues, manualValues) {
   if (!Array.isArray(manualValues) || manualValues.length < 2) {
-    return { values: dataSanValues, manualExtras: new Map(), manualIds: new Set() };
+    return { values: dataSanValues, manualExtras: new Map() };
   }
   const headers = manualValues[0].map(h => String(h ?? '').normalize('NFC').trim().toLowerCase());
   const col = name => headers.indexOf(name);
   const idCol = col('product_id'), regionCol = col('sales_region_code'), nameCol = col('product_name');
   const brandCol = col('brand'), catCol = col('product_category'), priceCol = col('retail_price_value');
-  const stockCol = col('tồn khả dụng'), activeCol = col('hoạt chất'), indCol = col('chỉ định');
-  const imgCol = col('link ảnh url'), specCol = col('quy cách');
+  const activeCol = col('hoạt chất'), indCol = col('chỉ định'), imgCol = col('link ảnh url'), specCol = col('quy cách');
   if (idCol < 0 || regionCol < 0 || nameCol < 0) {
-    return { values: dataSanValues, manualExtras: new Map(), manualIds: new Set() };
+    return { values: dataSanValues, manualExtras: new Map() };
   }
   const dsHeaders = dataSanValues?.[1] || [];
   const dsIdCol = dsHeaders.indexOf('product_id'), dsRegionCol = dsHeaders.indexOf('sales_region_code');
   const merged = dataSanValues.map(r => Array.isArray(r) ? [...r] : r);
-  const dsRowById = new Map();
+  const existingDsIds = new Set();
   if (dsIdCol >= 0 && dsRegionCol >= 0) {
     for (let i = 2; i < merged.length; i++) {
       if (merged[i]?.[dsRegionCol] === 'MIENNAM') {
         const id = String(merged[i]?.[dsIdCol] ?? '').trim();
-        if (id && !dsRowById.has(id)) dsRowById.set(id, i);
+        if (id) existingDsIds.add(id);
       }
     }
   }
   const manualExtras = new Map();
-  const manualIds = new Set();
   for (const row of manualValues.slice(1)) {
     if (String(row[regionCol] ?? '').trim() !== 'MIENNAM') continue;
     const id = String(row[idCol] ?? '').trim();
     if (!id) continue;
-    manualIds.add(id);
     const str = idx => idx >= 0 && typeof row[idx] === 'string' ? row[idx].trim() : '';
     const rawPrice = priceCol >= 0 ? row[priceCol] : '';
     const numPrice = typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : '';
-    const rawStock = stockCol >= 0 ? row[stockCol] : 0;
-    const numStock = typeof rawStock === 'number' && Number.isFinite(rawStock) && rawStock >= 0 ? Math.round(rawStock) : 0;
     const name = str(nameCol), brand = str(brandCol), cat = str(catCol);
-    const existingIdx = dsRowById.get(id);
-    if (existingIdx !== undefined) {
-      const cur = merged[existingIdx];
-      if (name) cur[2] = name;
-      if (brand) cur[3] = brand;
-      if (cat) cur[4] = cat;
-      if (numPrice !== '') cur[5] = numPrice;
-      cur[6] = numStock;
-    } else {
-      merged.push([id, 'MIENNAM', name, brand, cat || 'Khác', numPrice, numStock]);
-      dsRowById.set(id, merged.length - 1);
+    // Keep Drive Daily prices and Kho Bình Dương (BD) stock strictly intact for existing check rows!
+    // Only append brand-new manual products (with BD stock = 0 so 2-warehouse rule computes from MISA + BD).
+    if (!existingDsIds.has(id)) {
+      merged.push([id, 'MIENNAM', name, brand, cat || 'Khác', numPrice, 0]);
+      existingDsIds.add(id);
     }
     manualExtras.set(id, {
       spec: str(specCol),
@@ -153,10 +142,10 @@ export function mergeManualDataSanRows(dataSanValues, manualValues) {
       imageUrl: str(imgCol),
     });
   }
-  return { values: merged, manualExtras, manualIds };
+  return { values: merged, manualExtras };
 }
 
-export function readBdStocks(values, checkValues = null, manualIds = null) {
+export function readBdStocks(values, checkValues = null) {
   const headers = values?.[1] || [];
   const idCol = headers.indexOf('product_id'), regionCol = headers.indexOf('sales_region_code');
   if (idCol < 0 || regionCol < 0) throw new Error('Missing stock matching headers.');
@@ -186,7 +175,7 @@ export function readBdStocks(values, checkValues = null, manualIds = null) {
   const stocks = new Map();
   for (const [id, candidates] of rawById) {
     const val = candidates.size === 1 ? [...candidates][0] : null;
-    if (presentInCheck && !presentInCheck.has(id) && !(manualIds && manualIds.has(id))) stocks.set(id, 0);
+    if (presentInCheck && !presentInCheck.has(id)) stocks.set(id, 0);
     else if (val !== null) stocks.set(id, val);
   }
   return { stocks, presentInCheck };
@@ -223,9 +212,9 @@ export function readMisaStocks(values) {
   return stocks;
 }
 
-export function applyCombinedStockRule(products, dataSanValues, checkValues, misaValues, minTotalStock = 10, manualIds = null) {
+export function applyCombinedStockRule(products, dataSanValues, checkValues, misaValues, minTotalStock = 10) {
   const threshold = Number.isInteger(minTotalStock) && minTotalStock > 0 ? minTotalStock : 10;
-  const { stocks: bdMap } = readBdStocks(dataSanValues, checkValues, manualIds);
+  const { stocks: bdMap } = readBdStocks(dataSanValues, checkValues);
   const misaMap = readMisaStocks(misaValues);
   const bdStocks = {};
   const updated = products.map(product => {
@@ -485,7 +474,7 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
     config.MISA_STOCK_SHEET_URL ? fetchMisaStockValues(config, token, fetchImpl) : Promise.resolve(null),
     config.MANUAL_SHEET_NAME ? fetchManualSheetValues(config, token, fetchImpl) : Promise.resolve(null),
   ]);
-  const { values, manualExtras, manualIds } = mergeManualDataSanRows(rawValues, manualValues);
+  const { values, manualExtras } = mergeManualDataSanRows(rawValues, manualValues);
   const details = readProductDetails(detailValues);
   for (const [id, extra] of manualExtras) {
     const cur = details.get(id) || { active: '', indication: '', imageUrl: '' };
@@ -503,11 +492,11 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
   result.products = applyAvailabilityCheck(result.products, checkValues);
   let bdStocks = null;
   if (misaValues) {
-    const combined = applyCombinedStockRule(result.products, values, checkValues, misaValues, config.MIN_TOTAL_STOCK ?? 10, manualIds);
+    const combined = applyCombinedStockRule(result.products, values, checkValues, misaValues, config.MIN_TOTAL_STOCK ?? 10);
     result.products = combined.products;
     bdStocks = combined.bdStocks;
   } else {
-    bdStocks = Object.fromEntries(readBdStocks(values, checkValues, manualIds).stocks);
+    bdStocks = Object.fromEntries(readBdStocks(values, checkValues).stocks);
   }
   validatePriceScale(products, result.products);
   result.products = updateProductDetails(result.products, details);

@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#ea5a2a">
   <title>An Tín Pharma — Seller Center</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261220-sheet-sync-1">
+  <link rel="stylesheet" href="styles.css?v=20261220-stock-auto-price-src-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -221,11 +221,12 @@
               <select id="filterCategory" aria-label="Lọc theo danh mục">
                 <option value="all">Tất cả danh mục</option>
               </select>
-              <select id="filterSource" aria-label="Lọc theo nguồn dữ liệu">
-                <option value="all">Tất cả nguồn</option>
-                <option value="sheet">Đồng bộ Sheet (tự động)</option>
-                <option value="override">Đã ghi đè thủ công</option>
-                <option value="custom">Sản phẩm tự thêm</option>
+              <select id="filterSource" aria-label="Lọc theo nguồn giá và dữ liệu">
+                <option value="all">Tất cả nguồn giá</option>
+                <option value="price_manual">✍️ Giá tự chỉnh (Đang ghi đè)</option>
+                <option value="price_drive">🤖 Giá theo Drive Daily (Tự động)</option>
+                <option value="price_diff">🔔 Giá tự chỉnh khác Drive Daily</option>
+                <option value="custom">Sản phẩm tự thêm tay</option>
               </select>
               <button id="resetProductFilters" class="btn btn-ghost" type="button">Đặt lại</button>
             </div>
@@ -234,10 +235,10 @@
               <div class="bulk-controls" id="bulkBar">
                 <span id="selectedCountBadge" class="selected-badge" hidden>Đã chọn 0</span>
                 <div id="bulkActionButtons" class="bulk-buttons" hidden>
-                  <button class="btn btn-sm btn-outline" type="button" data-bulk="in_stock">✓ Đang bán</button>
-                  <button class="btn btn-sm btn-outline" type="button" data-bulk="out_of_stock">⏸ Tạm hết</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="visible">👁 Hiển thị web</button>
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="hidden">✕ Ngưng bán (Ẩn)</button>
-                  <button class="btn btn-sm btn-outline" type="button" data-bulk="adjust_price">% Đổi giá</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="adjust_price">% Đổi giá (Tự chỉnh)</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="use_drive_price">🤖 Dùng giá Drive Daily</button>
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="push_sheet">☁ Ghi lên Data sàn</button>
                   <button class="btn btn-sm btn-danger-outline" type="button" data-bulk="reset">↺ Khôi phục Sheet</button>
                 </div>
@@ -419,54 +420,27 @@
               <section id="sec-sales" class="card editor-card">
                 <div class="card-head">
                   <div>
-                    <h2>Thông tin bán hàng &amp; Chế độ Ghi đè</h2>
-                    <small class="muted">Bạn có thể chỉnh tay tự do hoặc ghi đè mọi thông tin của tất cả sản phẩm, đồng thời chọn ghi ngược lên Google Drive Data sàn.</small>
+                    <h2>Giá bán &amp; Hiển thị website</h2>
+                    <small class="muted">Giá bán có thể tự chỉnh hoặc lấy theo Drive Daily; <strong>tồn kho luôn tự động tính theo Kho Bình Dương &amp; Kho Đà Nẵng</strong>.</small>
                   </div>
                 </div>
 
-                <!-- CONTROL MODE TOGGLE (ALL PRODUCTS) -->
+                <!-- PRICE SOURCE MODE (DRIVE DAILY vs MANUAL) -->
                 <div class="field" id="controlModePanel">
-                  <label>Chế độ kiểm soát sản phẩm</label>
+                  <label>Nguồn giá bán trên website <span class="req">*</span></label>
                   <div class="control-mode-grid">
                     <label class="control-mode-card" id="controlModeAutoCard">
-                      <input type="radio" name="editControlMode" value="auto">
+                      <input type="radio" name="priceSourceMode" value="auto">
                       <span>
-                        <strong>🤖 Tự động theo Data sàn</strong>
-                        <small>Tự động nhận giá, tồn 2 kho và thông tin mỗi ngày từ Google Sheet 11h17</small>
+                        <strong>🤖 Giá theo Drive Daily (Tự động)</strong>
+                        <small id="driveDailyModeHint">Tự động cập nhật giá mỗi ngày theo bảng Data sàn trên Google Drive (11h17).</small>
                       </span>
                     </label>
                     <label class="control-mode-card">
-                      <input type="radio" name="editControlMode" value="manual" checked>
+                      <input type="radio" name="priceSourceMode" value="manual" checked>
                       <span>
-                        <strong>✍️ Tự chỉnh tay / Ghi đè tùy ý</strong>
-                        <small>Chỉnh tự do mọi trường (tên, giá, trạng thái, 2 kho, mô tả, ảnh) — không bị Sheet 11h17 ghi đè ngược</small>
-                      </span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="field mt-16">
-                  <label>Trạng thái bán hàng trên website <span class="req">*</span></label>
-                  <div class="status-radio-grid">
-                    <label class="status-radio-card">
-                      <input type="radio" name="sellState" value="in_stock" checked>
-                      <span class="status-radio-body">
-                        <strong class="text-green">● Đang bán</strong>
-                        <small>Hiển thị trên web, khách xem giá và thêm vào giỏ đặt hàng được</small>
-                      </span>
-                    </label>
-                    <label class="status-radio-card">
-                      <input type="radio" name="sellState" value="out_of_stock">
-                      <span class="status-radio-body">
-                        <strong class="text-amber">● Tạm hết hàng</strong>
-                        <small>Vẫn hiển thị kèm nhãn “Hết hàng”, khóa nút đặt hàng, vẫn hỏi Zalo được</small>
-                      </span>
-                    </label>
-                    <label class="status-radio-card">
-                      <input type="radio" name="sellState" value="hidden">
-                      <span class="status-radio-body">
-                        <strong class="text-slate">● Ngưng bán (Ẩn)</strong>
-                        <small>Ẩn hoàn toàn khỏi antinpharma.vn; vẫn giữ lại trong Seller Center để mở bán lại</small>
+                        <strong>✍️ Giá tự chỉnh tay (Ghi đè)</strong>
+                        <small>Giữ nguyên mức giá bạn tự nhập trên web, không bị đồng bộ Drive Daily ghi đè ngược.</small>
                       </span>
                     </label>
                   </div>
@@ -486,40 +460,32 @@
                     <div id="sheetPriceCompare" class="sheet-compare" hidden></div>
                   </div>
 
-                  <div class="field" id="syncControlBox" hidden>
-                    <label>Khóa chi tiết với Google Sheet 11h17</label>
-                    <div class="sync-check-stack">
-                      <label class="inline-check">
-                        <input id="fManualPrice" type="checkbox" checked>
-                        <span>Khóa giá thủ công (không bị Data sàn ghi đè)</span>
-                      </label>
-                      <label class="inline-check">
-                        <input id="fManualStock" type="checkbox" checked>
-                        <span>Khóa trạng thái hàng &amp; 2 kho (không bị Check Daily ghi đè)</span>
-                      </label>
+                  <!-- READ-ONLY AUTO 2-WAREHOUSE STOCK SUMMARY -->
+                  <div class="field">
+                    <label>Tồn kho 2 kho (Tự động — Không ghi đè thủ công)</label>
+                    <div id="editorStockSummary" class="auto-stock-card">
+                      <div class="muted-sm">Đang tính tồn Kho Bình Dương &amp; Kho Đà Nẵng…</div>
                     </div>
-                    <small class="field-hint">Bỏ tích nếu muốn phần đó nhận lại tự động từ Google Sheet hằng ngày.</small>
                   </div>
 
-                  <div class="field span-2" id="warehouseOverrideBox">
-                    <label>Tùy chỉnh trạng thái 2 kho hiển thị trên website <span class="opt">(tùy chọn)</span></label>
-                    <div class="warehouse-override-grid">
-                      <div class="field">
-                        <label for="fWhDn" style="font-weight:600;font-size:12.5px">Kho Đà Nẵng (MISA − BD)</label>
-                        <select id="fWhDn">
-                          <option value="auto">Tự động theo tồn MISA − BD</option>
-                          <option value="in_stock">Chỉnh tay: Còn hàng tại Đà Nẵng</option>
-                          <option value="out_of_stock">Chỉnh tay: Hết hàng tại Đà Nẵng</option>
-                        </select>
-                      </div>
-                      <div class="field">
-                        <label for="fWhBd" style="font-weight:600;font-size:12.5px">Kho BD (Thuocsi Miền Nam)</label>
-                        <select id="fWhBd">
-                          <option value="auto">Tự động theo tồn sàn BD</option>
-                          <option value="in_stock">Chỉnh tay: Còn hàng tại BD</option>
-                          <option value="out_of_stock">Chỉnh tay: Hết hàng tại BD</option>
-                        </select>
-                      </div>
+                  <!-- VISIBILITY ONLY (VISIBLE vs HIDDEN) -->
+                  <div class="field span-2">
+                    <label>Hiển thị sản phẩm trên antinpharma.vn <span class="req">*</span></label>
+                    <div class="status-radio-grid status-radio-2">
+                      <label class="status-radio-card">
+                        <input type="radio" name="sellVisibility" value="visible" checked>
+                        <span class="status-radio-body">
+                          <strong class="text-green">● Hiển thị trên web</strong>
+                          <small>Còn hàng / Hết hàng tự động theo Tổng tồn Kho Bình Dương + Kho Đà Nẵng (≥ 10 ⇒ Còn hàng, &lt; 10 ⇒ Hết hàng)</small>
+                        </span>
+                      </label>
+                      <label class="status-radio-card">
+                        <input type="radio" name="sellVisibility" value="hidden">
+                        <span class="status-radio-body">
+                          <strong class="text-slate">● Ngưng bán (Ẩn khỏi web)</strong>
+                          <small>Ẩn hoàn toàn khỏi antinpharma.vn; vẫn giữ trong Seller Center để bật lại bất cứ lúc nào</small>
+                        </span>
+                      </label>
                     </div>
                   </div>
 
@@ -540,13 +506,7 @@
                         <input id="fSyncToSheet" type="checkbox" checked>
                         <span id="fSyncToSheetLabel">Tự động ghi đầy đủ vào Google Drive Data sàn (tab <code>TuThem_GhiDe</code>) &amp; Backup 1 (Hoạt chất, Chỉ định, Ảnh) khi lưu</span>
                       </label>
-                      <div class="drive-sync-extra" id="driveSyncExtraRow">
-                        <div class="field">
-                          <label for="fBdStockOverride" style="font-weight:600;font-size:12.5px">Số tồn BD (cột G Data sàn) khi ghi lên Drive <span class="opt">(để trống = giữ nguyên hiện tại)</span></label>
-                          <input id="fBdStockOverride" type="number" min="0" max="100000000" step="1" placeholder="VD: 0 hoặc 25">
-                        </div>
-                        <small id="driveSyncHint" class="field-hint">Hàng tự thêm tay sẽ tự động tích sẵn ghi vào Data sàn; sản phẩm đã có trên Sheet có thể tích để ghi đè ngược vào Google Drive tùy ý.</small>
-                      </div>
+                      <small id="driveSyncHint" class="field-hint">Hàng tự thêm tay tự động ghi vào tab <code>TuThem_GhiDe</code> trên Drive; sản phẩm đã có trên Sheet có thể tích để lưu giá/thông tin chỉnh tay lên Drive. Tồn kho vẫn luôn tính theo Kho Bình Dương &amp; Kho Đà Nẵng.</small>
                     </div>
                   </div>
 
@@ -729,17 +689,16 @@
           </div>
         </section>
 
-        <!-- VIEW 5B: STOCK REPORT (BÁO CÁO TỒN 2 KHO ĐÀ NẴNG & BD) -->
+        <!-- VIEW 5B: STOCK REPORT (BÁO CÁO TỒN 2 KHO ĐÀ NẴNG & BÌNH DƯƠNG) -->
         <section id="view-stock-report" class="view-section" hidden>
           <div class="page-head">
             <div>
-              <h1>Báo cáo tồn kho 2 kho (Kho Đà Nẵng &amp; Kho BD)</h1>
-              <p class="subtitle">Công thức thực tế: <strong>Kho Đà Nẵng = Tồn MISA − Tồn sàn (BD)</strong> · <strong>Tổng tồn = Kho Đà Nẵng + Kho BD (&lt; 10 ⇒ Hết hàng · ≥ 10 ⇒ Còn hàng)</strong>.</p>
+              <h1>Báo cáo tồn kho 2 kho (Kho Đà Nẵng &amp; Kho Bình Dương)</h1>
+              <p class="subtitle">Tồn kho luôn tự động tính: <strong>Kho Đà Nẵng = Tồn MISA − Kho Bình Dương (BD)</strong> · <strong>Tổng tồn = Kho Đà Nẵng + Kho Bình Dương (&lt; 10 ⇒ Hết hàng · ≥ 10 ⇒ Còn hàng)</strong>.</p>
             </div>
             <div class="page-head-actions">
               <button id="reportRefreshBtn" class="btn btn-outline" type="button">↻ Cập nhật tồn mới nhất</button>
-              <button id="reportApplyRuleBtn" class="btn btn-primary" type="button">⚡ Áp dụng Rule (&lt; 10) lên web</button>
-              <button id="reportExportCsvBtn" class="btn btn-outline" type="button">↓ Xuất CSV tồn 2 kho</button>
+              <button id="reportExportCsvBtn" class="btn btn-primary" type="button">↓ Xuất CSV tồn 2 kho</button>
             </div>
           </div>
 
@@ -755,7 +714,7 @@
                 <option value="total_desc" selected>Tổng tồn giảm dần</option>
                 <option value="total_asc">Tổng tồn tăng dần</option>
                 <option value="danang_desc">Kho Đà Nẵng giảm dần</option>
-                <option value="bd_desc">Kho BD giảm dần</option>
+                <option value="bd_desc">Kho Bình Dương (BD) giảm dần</option>
                 <option value="misa_desc">Tồn MISA gốc giảm dần</option>
                 <option value="name_asc">Tên sản phẩm A → Z</option>
               </select>
@@ -772,10 +731,10 @@
                     <th class="col-product">Sản phẩm</th>
                     <th style="min-width:105px;text-align:right">Tồn MISA</th>
                     <th style="min-width:125px;text-align:right">Kho Đà Nẵng</th>
-                    <th style="min-width:115px;text-align:right">Kho BD (MN)</th>
-                    <th style="min-width:210px">Tổng tồn &amp; 2 kho</th>
-                    <th style="min-width:125px">Quy tắc (≥ 10)</th>
-                    <th style="min-width:125px">Trạng thái web</th>
+                    <th style="min-width:130px;text-align:right">Kho Bình Dương</th>
+                    <th style="min-width:215px">Tổng tồn &amp; 2 kho</th>
+                    <th style="min-width:125px">Trạng thái 2 kho</th>
+                    <th style="min-width:125px">Hiển thị web</th>
                     <th class="col-actions">Thao tác</th>
                   </tr>
                 </thead>
@@ -1125,6 +1084,6 @@
   <script src="config.js?v=20261215-1"></script>
   <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
   <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
-  <script type="module" src="app.js?v=20261220-sheet-sync-2"></script>
+  <script type="module" src="app.js?v=20261220-stock-auto-price-src-1"></script>
 </body>
 </html>
