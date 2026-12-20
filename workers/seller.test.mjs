@@ -643,8 +643,16 @@ test('pharma brand banners save with validation and expose only active banners v
   }, token);
   assert.equal(badUrl.status, 400);
 
-  // Save 1 active banner (with /media/ image) + 1 inactive banner
+  // Reject invalid intervalSec (< 2 or > 30)
+  const badSec = await sellerPost(env, '/seller/banners/save', {
+    banners: [{title: 'Valid banner', linkType: 'brand', linkValue: 'Domesco'}],
+    intervalSec: 1,
+  }, token);
+  assert.equal(badSec.status, 400);
+
+  // Save 1 active banner (with /media/ image) + 1 inactive banner + custom 4s rotation interval
   const saveRes = await sellerPost(env, '/seller/banners/save', {
+    intervalSec: 4,
     banners: [
       {
         id: 'domesco-q4',
@@ -673,12 +681,14 @@ test('pharma brand banners save with validation and expose only active banners v
   const saved = await saveRes.json();
   assert.equal(saved.ok, true);
   assert.equal(saved.banners.length, 2);
+  assert.equal(saved.bannersIntervalSec, 4);
 
-  // Bootstrap returns all banners (active + paused) for Seller Center
+  // Bootstrap returns all banners (active + paused) + intervalSec for Seller Center
   const boot = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: false}, token)).json();
   assert.equal(boot.banners.length, 2);
+  assert.equal(boot.bannersIntervalSec, 4);
 
-  // Public overlay returns ONLY active banners with resolved workerOrigin image URL
+  // Public overlay returns ONLY active banners with resolved workerOrigin image URL + intervalSec
   const overlayRes = await worker.fetch(new Request('https://worker.test/catalog/overlay', {
     method: 'GET',
     headers: {Origin: 'https://antinpharma.vn'},
@@ -689,6 +699,7 @@ test('pharma brand banners save with validation and expose only active banners v
   const overlay = await overlayRes.json();
   assert.equal(overlay.ok, true);
   assert.equal(overlay.banners.length, 1);
+  assert.equal(overlay.bannersIntervalSec, 4);
   assert.equal(overlay.banners[0].id, 'domesco-q4');
   assert.equal(overlay.banners[0].image, 'https://worker.test/media/abcdef0123456789abcdef01.webp');
 

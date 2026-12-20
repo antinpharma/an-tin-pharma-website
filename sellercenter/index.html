@@ -10,8 +10,8 @@
   <link rel="preconnect" href="https://antin-orders.minhtran123hehe.workers.dev" crossorigin>
   <link rel="dns-prefetch" href="https://antin-orders.minhtran123hehe.workers.dev">
   <link rel="dns-prefetch" href="https://antinpharma.vn">
-  <link rel="stylesheet" href="styles.css?v=20261220-perf-2">
-  <link rel="modulepreload" href="app.js?v=20261220-banner-filter-1">
+  <link rel="stylesheet" href="styles.css?v=20261220-banner-rotate-1">
+  <link rel="modulepreload" href="app.js?v=20261220-banner-rotate-1">
   <link rel="modulepreload" href="spreadsheet.js?v=20261220-perf-2">
 </head>
 <body>
@@ -784,6 +784,20 @@
                 <h2>Danh sách banner đang cấu hình (<span id="bannerListCount">0</span> / 12)</h2>
                 <span id="bannerSavedMeta" class="muted-sm"></span>
               </div>
+              <div class="banner-rotation-bar">
+                <label for="bnIntervalSec">⏱ Tự động chuyển hãng sau:</label>
+                <select id="bnIntervalSec">
+                  <option value="3">3 giây</option>
+                  <option value="4">4 giây</option>
+                  <option value="5" selected>5 giây (Khuyên dùng)</option>
+                  <option value="6">6 giây</option>
+                  <option value="8">8 giây</option>
+                  <option value="10">10 giây</option>
+                  <option value="15">15 giây</option>
+                  <option value="0">Tắt tự chuyển (chỉ bấm tay)</option>
+                </select>
+                <span class="muted-sm">Tự luân phiên khi có từ 2 banner đang chạy.</span>
+              </div>
               <div id="bannerListContainer" class="banner-list-box"></div>
             </div>
 
@@ -1090,6 +1104,6 @@
   <script defer src="config.js?v=20261215-1"></script>
   <script defer id="scGroupsScript" src="product-groups.js?v=20261220-perf-2"></script>
   <script defer id="scDeptsScript" src="product-departments.js?v=20261220-perf-2"></script>
-  <script type="module" src="app.js?v=20261220-banner-filter-1"></script>
+  <script type="module" src="app.js?v=20261220-banner-rotate-1"></script>
 </body>
 </html>

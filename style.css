@@ -2435,6 +2435,48 @@ body.has-cart .floating-zalo{bottom:96px}
 .ad-nav-btn:hover{background:rgba(7,35,32,.78)}
 .ad-prev{left:12px}
 .ad-next{right:12px}
+.ad-counter{
+  position:absolute;
+  top:10px;
+  right:12px;
+  z-index:4;
+  padding:3px 9px;
+  border-radius:999px;
+  background:rgba(2,6,23,.52);
+  border:1px solid rgba(255,255,255,.24);
+  backdrop-filter:blur(6px);
+  color:#fff;
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.02em;
+  pointer-events:none;
+}
+.ad-progress{
+  position:absolute;
+  left:0;
+  right:0;
+  bottom:0;
+  height:3px;
+  z-index:4;
+  background:rgba(255,255,255,.18);
+  pointer-events:none;
+}
+.ad-progress-fill{
+  display:block;
+  height:100%;
+  width:0;
+  background:linear-gradient(90deg,#5eead4,#ffffff);
+}
+.ad-progress.is-running .ad-progress-fill{
+  animation:adProgressFill var(--ad-duration,5000ms) linear 1 forwards;
+}
+.ad-progress.is-paused .ad-progress-fill{
+  animation-play-state:paused;
+}
+@keyframes adProgressFill{
+  from{width:0}
+  to{width:100%}
+}
 .ad-dots{
   position:absolute;
   left:50%;

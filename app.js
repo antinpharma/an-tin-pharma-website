@@ -41,8 +41,11 @@ let megaActiveCategory = 'Tất cả';
 let openFilterToggle = null;
 let detailProductKey = null;
 let customBanners = [];
+let bannerIntervalSec = 5;
 let activeAdIndex = 0;
 let adAutoTimer = null;
+let adPausedByHover = false;
+let adTouchStartX = 0;
 
 const GROUPS = window.ANTIN_GROUPS;
 const DEPARTMENTS = window.ANTIN_DEPARTMENTS;
@@ -732,10 +735,43 @@ function defaultBrandBanners(){
   });
   return slides;
 }
+function normalizeBannerSec(val){
+  const n=Number(val);
+  if(n===0) return 0;
+  if(Number.isFinite(n) && n>=2 && n<=30) return Math.round(n);
+  return 5;
+}
 function getActiveBanners(){
   return customBanners.length ? customBanners : defaultBrandBanners();
 }
-function setAdSlide(index){
+function updateAdCounter(){
+  const counter=document.getElementById('adCounter');
+  if(!counter) return;
+  const slides=getActiveBanners();
+  if(slides.length<=1){counter.hidden=true;return;}
+  counter.hidden=false;
+  counter.textContent=bannerIntervalSec>0
+    ? `${activeAdIndex+1} / ${slides.length} · ${bannerIntervalSec}s`
+    : `${activeAdIndex+1} / ${slides.length}`;
+}
+function restartAdProgress(){
+  const bar=document.getElementById('adProgress');
+  const fill=document.getElementById('adProgressFill');
+  if(!bar || !fill) return;
+  const slides=getActiveBanners();
+  if(slides.length<=1 || bannerIntervalSec<=0){
+    bar.hidden=true;
+    bar.classList.remove('is-running','is-paused');
+    return;
+  }
+  bar.hidden=false;
+  bar.style.setProperty('--ad-duration',`${bannerIntervalSec*1000}ms`);
+  bar.classList.remove('is-running','is-paused');
+  void fill.offsetWidth;
+  bar.classList.add('is-running');
+  if(adPausedByHover || document.hidden) bar.classList.add('is-paused');
+}
+function setAdSlide(index,{restartProgress=false}={}){
   const slides=getActiveBanners();
   if(!slides.length) return;
   activeAdIndex=((index%slides.length)+slides.length)%slides.length;
@@ -744,16 +780,28 @@ function setAdSlide(index){
   document.querySelectorAll('#adDots .ad-dot').forEach((dot,idx)=>{
     dot.setAttribute('aria-selected',String(idx===activeAdIndex));
   });
+  updateAdCounter();
+  if(restartProgress) restartAdProgress();
 }
 function stopAdAutoplay(){
   if(adAutoTimer){clearInterval(adAutoTimer);adAutoTimer=null;}
+  const bar=document.getElementById('adProgress');
+  if(bar) bar.classList.add('is-paused');
 }
 function startAdAutoplay(){
-  stopAdAutoplay();
-  if(window.matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  if(adAutoTimer){clearInterval(adAutoTimer);adAutoTimer=null;}
   const slides=getActiveBanners();
-  if(slides.length<=1) return;
-  adAutoTimer=setInterval(()=>setAdSlide(activeAdIndex+1),5500);
+  const bar=document.getElementById('adProgress');
+  if(slides.length<=1 || bannerIntervalSec<=0){
+    if(bar){bar.hidden=true;bar.classList.remove('is-running','is-paused');}
+    return;
+  }
+  if(document.hidden || adPausedByHover){
+    if(bar) bar.classList.add('is-paused');
+    return;
+  }
+  restartAdProgress();
+  adAutoTimer=setInterval(()=>setAdSlide(activeAdIndex+1,{restartProgress:true}),bannerIntervalSec*1000);
 }
 function normalizeLookupKey(text){
   return stripAccents(String(text||'')).toLowerCase().replace(/\s*&\s*/g,' & ').replace(/\s+/g,' ').trim();
@@ -1446,6 +1494,7 @@ function writeCachedOverlay(data){
     sessionStorage.setItem(OVERLAY_CACHE_KEY,JSON.stringify({
       ts:Date.now(),
       banners:Array.isArray(data.banners)?data.banners:[],
+      bannersIntervalSec:normalizeBannerSec(data.bannersIntervalSec),
       items:data.items && typeof data.items==='object'?data.items:{},
     }));
   }catch{}
@@ -1464,13 +1513,18 @@ async function loadCatalogOverlay(){
       if(data?.ok!==true) return;
       writeCachedOverlay(data);
       let bannersChanged=false;
+      const nextSec=normalizeBannerSec(data.bannersIntervalSec);
       if(Array.isArray(data.banners)){
-        const nextBannersKey=JSON.stringify(data.banners);
-        if(nextBannersKey!==lastOverlayBannersKey && (data.banners.length || customBanners.length)){
+        const nextBannersKey=JSON.stringify({b:data.banners,s:nextSec});
+        if(nextBannersKey!==lastOverlayBannersKey && (data.banners.length || customBanners.length || nextSec!==bannerIntervalSec)){
           lastOverlayBannersKey=nextBannersKey;
           customBanners=data.banners;
+          bannerIntervalSec=nextSec;
           bannersChanged=true;
         }
+      }else if(nextSec!==bannerIntervalSec){
+        bannerIntervalSec=nextSec;
+        bannersChanged=true;
       }
       const hasItems=data.items && typeof data.items==='object' && Object.keys(data.items).length>0;
       const nextItemsKey=hasItems?JSON.stringify(data.items):'';
@@ -1496,9 +1550,10 @@ async function loadProducts(){
   const base=Array.isArray(window.ANTIN_PRODUCTS)?window.ANTIN_PRODUCTS.map(p=>({...p})):[];
   const cachedOverlay=readCachedOverlay();
   if(cachedOverlay){
+    bannerIntervalSec=normalizeBannerSec(cachedOverlay.bannersIntervalSec);
     if(Array.isArray(cachedOverlay.banners) && cachedOverlay.banners.length){
       customBanners=cachedOverlay.banners;
-      lastOverlayBannersKey=JSON.stringify(cachedOverlay.banners);
+      lastOverlayBannersKey=JSON.stringify({b:cachedOverlay.banners,s:bannerIntervalSec});
     }
     if(cachedOverlay.items && typeof cachedOverlay.items==='object' && Object.keys(cachedOverlay.items).length){
       lastOverlayItemsKey=JSON.stringify(cachedOverlay.items);
@@ -1785,10 +1840,13 @@ document.addEventListener('error',event=>{
 
 document.getElementById('adPrev')?.addEventListener('click',()=>{setAdSlide(activeAdIndex-1);startAdAutoplay();});
 document.getElementById('adNext')?.addEventListener('click',()=>{setAdSlide(activeAdIndex+1);startAdAutoplay();});
-document.getElementById('adCarousel')?.addEventListener('mouseenter',stopAdAutoplay);
-document.getElementById('adCarousel')?.addEventListener('mouseleave',startAdAutoplay);
-document.getElementById('adCarousel')?.addEventListener('focusin',stopAdAutoplay);
-document.getElementById('adCarousel')?.addEventListener('focusout',startAdAutoplay);
+document.getElementById('adCarousel')?.addEventListener('mouseenter',()=>{adPausedByHover=true;stopAdAutoplay();});
+document.getElementById('adCarousel')?.addEventListener('mouseleave',()=>{adPausedByHover=false;startAdAutoplay();});
+document.getElementById('adCarousel')?.addEventListener('touchstart',event=>{adTouchStartX=event.touches?.[0]?.clientX||0;},{passive:true});
+document.getElementById('adCarousel')?.addEventListener('touchend',event=>{
+  const dx=(event.changedTouches?.[0]?.clientX||0)-adTouchStartX;
+  if(Math.abs(dx)>=42){setAdSlide(activeAdIndex+(dx<0?1:-1));startAdAutoplay();}
+},{passive:true});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAdAutoplay();else startAdAutoplay();});
 
 /* Unified Delegated Click Handling */

@@ -5,6 +5,10 @@ const DAY = 24 * HOUR;
 const SESSION_TTL = DAY;
 const LOGIN_WINDOW = 15 * 60000;
 const MAX_LOGIN_ATTEMPTS = 8;
+const MAX_GLOBAL_LOGIN_ATTEMPTS = 25;
+const MAX_PASSWORD_ATTEMPTS = 5;
+const MAX_MISA_ITEMS = 5000;
+const AUTH_MISA_CACHE_KEY = 'misa:authenticated';
 const MAX_MEDIA_BYTES = 350 * 1024;
 const MAX_BULK_ITEMS = 500;
 const MISA_CACHE_TTL = 10 * 60000;
@@ -275,6 +279,21 @@ function sanitizeHttpsLink(raw) {
   } catch {
     throw new SellerError('Đường dẫn đích quảng cáo phải bắt đầu bằng https:// hợp lệ.');
   }
+}
+
+const DEFAULT_BANNER_INTERVAL_SEC = 5;
+
+export function validateBannerIntervalSec(raw, fallback = DEFAULT_BANNER_INTERVAL_SEC) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    throw new SellerError('Thời gian tự chuyển banner phải là số nguyên (giây).');
+  }
+  if (n === 0) return 0;
+  if (n < 2 || n > 30) {
+    throw new SellerError('Thời gian tự chuyển banner phải từ 2 đến 30 giây (hoặc 0 để tắt).');
+  }
+  return n;
 }
 
 export function validateBanners(rawList) {
@@ -925,9 +944,12 @@ export async function handlePublicOverlay(storage, workerOrigin = '') {
   const banners = Array.isArray(bannerRecord?.banners)
     ? bannerRecord.banners.filter(b => b && b.active !== false).map(b => toPublicBanner(b, workerOrigin))
     : [];
+  const bannersIntervalSec = Number.isInteger(bannerRecord?.intervalSec)
+    ? bannerRecord.intervalSec
+    : DEFAULT_BANNER_INTERVAL_SEC;
   const version = meta?.version || 0;
   const bannersUpdatedAt = bannerRecord?.updatedAt || null;
-  const etag = `"ov-${version}-${bannersUpdatedAt || '0'}"`;
+  const etag = `"ov-${version}-${bannersUpdatedAt || '0'}-${bannersIntervalSec}"`;
   return Response.json(
     {
       ok: true,
@@ -935,6 +957,7 @@ export async function handlePublicOverlay(storage, workerOrigin = '') {
       updatedAt: meta?.updatedAt || null,
       items,
       banners,
+      bannersIntervalSec,
       bannersUpdatedAt,
     },
     {status: 200, headers: {'Cache-Control': 'public, max-age=15, s-maxage=60, stale-while-revalidate=300', ETag: etag}}
@@ -970,48 +993,67 @@ async function checkSellerAuth(storage, authHeader) {
   return {session, tokenHash};
 }
 
+const DUMMY_SCRYPT_RECORD = {
+  salt: '00000000000000000000000000000000',
+  hash: '0'.repeat(64),
+};
+
 async function verifyAdminCredentials(storage, env, usernameInput, passwordInput) {
   const configuredUser = cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80).toLowerCase();
   const inputUser = cleanLine(usernameInput, 80).toLowerCase();
-  const acceptedUsers = new Set([configuredUser, 'admin', 'admin@antinpharma.vn', 'antinpharma']);
-  if (!inputUser || !acceptedUsers.has(inputUser)) return false;
+  const userMatches = Boolean(inputUser && inputUser === configuredUser);
 
   const customAuth = await storage.get('seller:auth');
   if (customAuth?.passwordHash) {
-    return verifyPasswordHash(passwordInput, customAuth.passwordHash);
+    // Always execute scrypt even on unknown username to prevent timing-based user enumeration.
+    const passOk = verifyPasswordHash(passwordInput, userMatches ? customAuth.passwordHash : DUMMY_SCRYPT_RECORD);
+    return userMatches && passOk;
   }
   if (!env.SELLER_ADMIN_PASSWORD) {
     throw new SellerError('Seller Center chưa được cấu hình mật khẩu quản trị (SELLER_ADMIN_PASSWORD).', 503);
   }
-  return sameSecret(env.SELLER_ADMIN_PASSWORD, String(passwordInput || ''));
+  const passOk = await sameSecret(env.SELLER_ADMIN_PASSWORD, String(passwordInput || ''));
+  return userMatches && passOk;
 }
 
 export async function handleSellerAction({path, body, authHeader, clientKey, storage, state, env, fetchCatalogue, getCatalogueEtag, workerOrigin = ''}) {
   if (path === '/seller/login') {
-    const rateKey = 'seller-rate:login:' + (clientKey || 'unknown');
-    const now = Date.now();
-    const rate = await storage.get(rateKey);
-    const active = rate && now - rate.time < LOGIN_WINDOW ? rate : {time: now, count: 0};
-    if (active.count >= MAX_LOGIN_ATTEMPTS) {
-      throw new SellerError('Bạn đã nhập sai quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
-    }
     const username = cleanLine(body?.username, 80);
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!username || !password) throw new SellerError('Vui lòng nhập tài khoản và mật khẩu quản trị.');
-    const valid = await verifyAdminCredentials(storage, env, username, password);
-    if (!valid) {
-      await storage.put(rateKey, {time: active.time, count: active.count + 1});
+    const rateKey = 'seller-rate:login:' + (clientKey || 'unknown');
+    const globalRateKey = 'seller-rate:login-global';
+    // Serialize login rate-limit check, verification, and failure increment inside blockConcurrencyWhile
+    // to prevent parallel TOCTOU bursts from bypassing MAX_LOGIN_ATTEMPTS.
+    return await state.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const [rate, globalRate] = await Promise.all([
+        storage.get(rateKey),
+        storage.get(globalRateKey),
+      ]);
+      const active = rate && now - rate.time < LOGIN_WINDOW ? rate : {time: now, count: 0};
+      const globalActive = globalRate && now - globalRate.time < LOGIN_WINDOW ? globalRate : {time: now, count: 0};
+      if (active.count >= MAX_LOGIN_ATTEMPTS || globalActive.count >= MAX_GLOBAL_LOGIN_ATTEMPTS) {
+        throw new SellerError('Bạn đã nhập sai quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+      }
+      const valid = await verifyAdminCredentials(storage, env, username, password);
+      if (!valid) {
+        await Promise.all([
+          storage.put(rateKey, {time: active.time, count: active.count + 1}),
+          storage.put(globalRateKey, {time: globalActive.time, count: globalActive.count + 1}),
+        ]);
+        if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+        throw new SellerError('Tài khoản hoặc mật khẩu quản trị chưa đúng.', 401);
+      }
+      if (rate) await storage.delete(rateKey);
+      const token = randomHex(32);
+      const tokenHash = await sha256(token);
+      const expiresAt = now + SESSION_TTL;
+      const admin = {username: cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80), name: 'An Tín Pharma'};
+      await storage.put('seller-session:' + tokenHash, {admin, createdAt: now, expiresAt, time: now});
       if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
-      throw new SellerError('Tài khoản hoặc mật khẩu quản trị chưa đúng.', 401);
-    }
-    if (rate) await storage.delete(rateKey);
-    const token = randomHex(32);
-    const tokenHash = await sha256(token);
-    const expiresAt = now + SESSION_TTL;
-    const admin = {username: cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80), name: 'An Tín Pharma'};
-    await storage.put('seller-session:' + tokenHash, {admin, createdAt: now, expiresAt, time: now});
-    if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
-    return json({ok: true, token, expiresAt, admin});
+      return json({ok: true, token, expiresAt, admin});
+    });
   }
 
   // Every other /seller/* route requires a valid admin session.
@@ -1029,10 +1071,22 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   if (path === '/seller/password') {
     const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
     const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
-    const valid = await verifyAdminCredentials(storage, env, session.admin.username, currentPassword);
-    if (!valid) throw new SellerError('Mật khẩu hiện tại chưa đúng.', 403);
-    const passwordHash = hashPassword(newPassword);
     await state.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const pwdRateKey = 'seller-rate:password';
+      const pwdRate = await storage.get(pwdRateKey);
+      const active = pwdRate && now - pwdRate.time < LOGIN_WINDOW ? pwdRate : {time: now, count: 0};
+      if (active.count >= MAX_PASSWORD_ATTEMPTS) {
+        throw new SellerError('Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+      }
+      const valid = await verifyAdminCredentials(storage, env, session.admin.username, currentPassword);
+      if (!valid) {
+        await storage.put(pwdRateKey, {time: active.time, count: active.count + 1});
+        if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+        throw new SellerError('Mật khẩu hiện tại chưa đúng.', 403);
+      }
+      if (pwdRate) await storage.delete(pwdRateKey);
+      const passwordHash = hashPassword(newPassword);
       await storage.put('seller:auth', {passwordHash, updatedAt: new Date().toISOString()});
       // Revoke all other sessions except the active one.
       const sessions = await listPrefix(storage, 'seller-session:');
@@ -1061,8 +1115,8 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       poolCount = (await listPrefix(storage, 'seller:pool:')).length;
       await storage.put('seller:pool:count', poolCount).catch(() => {});
     }
-    // Keep persistent MISA cache warm in the background without blocking /seller/bootstrap.
-    if (misaCfg && typeof state?.waitUntil === 'function') {
+    // Keep persistent MISA cache warm in the background only when a direct sheet ID is explicitly configured.
+    if (misaCfg && typeof state?.waitUntil === 'function' && misaStockRecord?.cacheKey !== AUTH_MISA_CACHE_KEY) {
       const stockTs = misaStockRecord?.cacheKey === misaCfg.cacheKey ? Date.parse(misaStockRecord.fetchedAt || '') : 0;
       if (!Number.isFinite(stockTs) || Date.now() - stockTs >= MISA_CACHE_TTL) {
         state.waitUntil(fetchAndStoreMisa(storage, misaCfg).catch(() => {}));
@@ -1095,7 +1149,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       }
     }
     const drafts = draftEntries.map(([, d]) => d).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-    const validMisaStock = misaStockRecord && (!misaCfg || misaStockRecord.cacheKey === misaCfg.cacheKey) ? misaStockRecord : null;
+    const validMisaStock = misaStockRecord && (misaStockRecord.cacheKey === AUTH_MISA_CACHE_KEY || !misaCfg || misaStockRecord.cacheKey === misaCfg.cacheKey) ? misaStockRecord : null;
     return json({
       ok: true,
       admin: session.admin,
@@ -1120,6 +1174,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       drafts,
       poolCount,
       banners: Array.isArray(bannerRecord?.banners) ? bannerRecord.banners : [],
+      bannersIntervalSec: Number.isInteger(bannerRecord?.intervalSec) ? bannerRecord.intervalSec : DEFAULT_BANNER_INTERVAL_SEC,
       bannersUpdatedAt: bannerRecord?.updatedAt || null,
       baseProducts,
       baseProductsUnchanged,
@@ -1250,11 +1305,22 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   if (path === '/seller/banners/save') {
     const banners = validateBanners(body?.banners ?? []);
     const updatedAt = new Date().toISOString();
-    const meta = await state.blockConcurrencyWhile(async () => {
-      await storage.put('seller:banners', {version: 1, updatedAt, banners});
-      return bumpOverlayMeta(storage);
+    const {intervalSec, meta} = await state.blockConcurrencyWhile(async () => {
+      const existing = await storage.get('seller:banners');
+      const fallbackSec = Number.isInteger(existing?.intervalSec) ? existing.intervalSec : DEFAULT_BANNER_INTERVAL_SEC;
+      const nextSec = validateBannerIntervalSec(body?.intervalSec, fallbackSec);
+      await storage.put('seller:banners', {version: 1, updatedAt, intervalSec: nextSec, banners});
+      const nextMeta = await bumpOverlayMeta(storage);
+      return {intervalSec: nextSec, meta: nextMeta};
     });
-    return json({ok: true, banners, bannersUpdatedAt: updatedAt, overlayVersion: meta.version, overlayUpdatedAt: meta.updatedAt});
+    return json({
+      ok: true,
+      banners,
+      bannersIntervalSec: intervalSec,
+      bannersUpdatedAt: updatedAt,
+      overlayVersion: meta.version,
+      overlayUpdatedAt: meta.updatedAt,
+    });
   }
 
   if (path === '/seller/product/save') {
@@ -1636,10 +1702,16 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
 
   if (path === '/seller/misa') {
     const misaCfg = getMisaConfig(env);
-    if (!misaCfg) {
-      throw new SellerError('Chưa cấu hình bảng Google Sheet kho MISA (MISA_SHEET_ID).', 503);
-    }
     const forceRefresh = body?.refresh === true;
+    // Prefer authenticated MISA snapshot stored via POST /admin/misa (private Google Sheet sync).
+    const authCached = misaMemoryCache.get(AUTH_MISA_CACHE_KEY) || await readMisaFromStorage(storage, AUTH_MISA_CACHE_KEY);
+    if (authCached) misaMemoryCache.set(AUTH_MISA_CACHE_KEY, authCached);
+    if (!misaCfg) {
+      if (authCached) {
+        return json({...authCached.data, cached: true, authenticatedSync: true});
+      }
+      throw new SellerError('Dữ liệu kho MISA chưa được đồng bộ có xác thực. Hãy chạy đồng bộ giá/kho hoặc kiểm tra cấu hình đồng bộ MISA.', 503);
+    }
     const {cacheKey} = misaCfg;
     if (!forceRefresh) {
       let cached = misaMemoryCache.get(cacheKey);
@@ -1663,8 +1735,13 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         }
       }
     }
-    const payload = await fetchAndStoreMisa(storage, misaCfg);
-    return json({...payload, cached: false});
+    try {
+      const payload = await fetchAndStoreMisa(storage, misaCfg);
+      return json({...payload, cached: false});
+    } catch (err) {
+      if (authCached) return json({...authCached.data, cached: true, authenticatedSync: true});
+      throw err;
+    }
   }
 
   throw new SellerError('Không tìm thấy chức năng Seller Center.', 404);
@@ -1836,6 +1913,7 @@ function parseSimpleCsvRows(text) {
 }
 
 function parseViNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
   const text = String(raw ?? '').trim();
   if (!text) return 0;
   const cleaned = text.replace(/\s+/g, '');
@@ -1848,9 +1926,8 @@ function parseViNumber(raw) {
   return Number(cleaned.replace(/,/g, '')) || 0;
 }
 
-export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
-  const sumRows = parseSimpleCsvRows(summaryCsv);
-  if (sumRows.length < 2) {
+export function parseMisaInventoryRows(sumRows, detRows = []) {
+  if (!Array.isArray(sumRows) || sumRows.length < 2) {
     throw new SellerError('Dữ liệu bảng TongHop_SKU kho MISA trống hoặc sai định dạng.', 502);
   }
   const sumHeaders = sumRows[0].map(h => stripAccents(h).replace(/[^a-z0-9]+/g, ' ').trim());
@@ -1883,24 +1960,22 @@ export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
   const whByCode = new Map();
   const allWarehouses = new Set();
   let updatedAt = '';
-  if (detailCsv) {
-    const detRows = parseSimpleCsvRows(detailCsv);
-    if (detRows.length >= 2) {
-      const detHeaders = detRows[0].map(h => stripAccents(h).replace(/[^a-z0-9]+/g, ' ').trim());
-      const dCode = detHeaders.findIndex(h => /^ma hang$/.test(h));
-      const dWh = detHeaders.findIndex(h => /^kho$/.test(h));
-      const dStock = detHeaders.findIndex(h => /^sl ton/.test(h));
-      const dUpdated = detHeaders.findIndex(h => /^cap nhat luc/.test(h));
-      for (const r of detRows.slice(1)) {
-        const code = dCode >= 0 ? cleanLine(r[dCode], 40) : '';
-        const wh = dWh >= 0 ? cleanLine(r[dWh], 120) : '';
-        if (!updatedAt && dUpdated >= 0 && r[dUpdated]) updatedAt = cleanLine(r[dUpdated], 40);
-        if (code && wh) {
-          allWarehouses.add(wh);
-          const qty = dStock >= 0 ? parseViNumber(r[dStock]) : 0;
-          if (!whByCode.has(code)) whByCode.set(code, new Set());
-          if (qty > 0 || !whByCode.get(code).size) whByCode.get(code).add(wh);
-        }
+  if (Array.isArray(detRows) && detRows.length >= 2) {
+    const detHeaders = detRows[0].map(h => stripAccents(h).replace(/[^a-z0-9]+/g, ' ').trim());
+    const dCode = detHeaders.findIndex(h => /^ma hang$/.test(h));
+    const dWh = detHeaders.findIndex(h => /^kho$/.test(h));
+    const dStock = detHeaders.findIndex(h => /^sl ton/.test(h));
+    const dUpdated = detHeaders.findIndex(h => /^cap nhat luc/.test(h));
+    for (const r of detRows.slice(1)) {
+      if (!Array.isArray(r)) continue;
+      const code = dCode >= 0 ? cleanLine(r[dCode], 40) : '';
+      const wh = dWh >= 0 ? cleanLine(r[dWh], 120) : '';
+      if (!updatedAt && dUpdated >= 0 && r[dUpdated]) updatedAt = cleanLine(r[dUpdated], 40);
+      if (code && wh) {
+        allWarehouses.add(wh);
+        const qty = dStock >= 0 ? parseViNumber(r[dStock]) : 0;
+        if (!whByCode.has(code)) whByCode.set(code, new Set());
+        if (qty > 0 || !whByCode.get(code).size) whByCode.get(code).add(wh);
       }
     }
   }
@@ -1908,6 +1983,7 @@ export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
   const items = [];
   let inStockCount = 0;
   for (const r of sumRows.slice(1)) {
+    if (!Array.isArray(r)) continue;
     const code = cleanLine(r[cCode], 40);
     const name = cleanLine(r[cName], 220);
     if (!code || !name) continue;
@@ -1930,6 +2006,7 @@ export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
       nearestExpiry: cExpiry >= 0 ? cleanLine(r[cExpiry], 30) : '',
       warehouses: [...(whByCode.get(code) || [])],
     });
+    if (items.length >= MAX_MISA_ITEMS) break;
   }
 
   return {
@@ -1938,5 +2015,84 @@ export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
     total: items.length,
     inStockCount,
     items,
+  };
+}
+
+export function parseMisaInventoryCsv(summaryCsv, detailCsv = '') {
+  return parseMisaInventoryRows(parseSimpleCsvRows(summaryCsv), detailCsv ? parseSimpleCsvRows(detailCsv) : []);
+}
+
+function validateMisaItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const code = cleanLine(raw.code, 40);
+  const name = cleanLine(raw.name, 220);
+  if (!code || !name) return null;
+  const num = v => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= -1e12 && n <= 1e14 ? Math.round(n) : 0;
+  };
+  const stock = Math.max(0, num(raw.stock));
+  const warehouses = Array.isArray(raw.warehouses)
+    ? [...new Set(raw.warehouses.map(w => cleanLine(w, 120)).filter(Boolean))].slice(0, 20)
+    : [];
+  return {
+    code,
+    name,
+    unit: cleanLine(raw.unit, 40),
+    stock,
+    stockValue: num(raw.stockValue),
+    costPrice: num(raw.costPrice),
+    basePrice: num(raw.basePrice),
+    lastImportPrice: num(raw.lastImportPrice),
+    lastImportDate: cleanLine(raw.lastImportDate, 30),
+    invoicePrice: num(raw.invoicePrice),
+    lastSellPrice: num(raw.lastSellPrice),
+    lastSellDate: cleanLine(raw.lastSellDate, 30),
+    sold30d: Math.max(0, num(raw.sold30d)),
+    nearestExpiry: cleanLine(raw.nearestExpiry, 30),
+    warehouses,
+  };
+}
+
+export async function storeAuthenticatedMisaSnapshot(storage, body) {
+  let parsed;
+  if (Array.isArray(body?.summaryRows)) {
+    parsed = parseMisaInventoryRows(body.summaryRows, Array.isArray(body.detailRows) ? body.detailRows : []);
+  } else if (Array.isArray(body?.items)) {
+    if (!body.items.length || body.items.length > MAX_MISA_ITEMS) {
+      throw new SellerError(`Số lượng dòng kho MISA không hợp lệ (1–${MAX_MISA_ITEMS}).`, 400);
+    }
+    const items = [];
+    const whSet = new Set(Array.isArray(body.warehouses) ? body.warehouses.map(w => cleanLine(w, 120)).filter(Boolean) : []);
+    let inStockCount = 0;
+    for (const raw of body.items) {
+      const item = validateMisaItem(raw);
+      if (!item) continue;
+      if (item.stock > 0) inStockCount++;
+      for (const w of item.warehouses) whSet.add(w);
+      items.push(item);
+    }
+    if (!items.length) throw new SellerError('Không có dòng sản phẩm MISA hợp lệ.', 400);
+    parsed = {
+      updatedAt: cleanLine(body.updatedAt, 40),
+      warehouses: [...whSet].sort((a, b) => a.localeCompare(b, 'vi')),
+      total: items.length,
+      inStockCount,
+      items,
+    };
+  } else {
+    throw new SellerError('Thiếu dữ liệu kho MISA hợp lệ (items hoặc summaryRows).', 400);
+  }
+  const fetchedAt = new Date().toISOString();
+  const payload = {ok: true, ...parsed, fetchedAt};
+  misaMemoryCache.set(AUTH_MISA_CACHE_KEY, {ts: Date.now(), data: payload});
+  await writeMisaToStorage(storage, AUTH_MISA_CACHE_KEY, payload);
+  return {
+    ok: true,
+    total: parsed.total,
+    inStockCount: parsed.inStockCount,
+    warehouses: parsed.warehouses,
+    updatedAt: parsed.updatedAt,
+    fetchedAt,
   };
 }

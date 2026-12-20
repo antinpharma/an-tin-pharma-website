@@ -81,6 +81,7 @@ const state = {
   reportPageSize: 30,
   // Pharma Brand Advertising Banners
   banners: [],
+  bannersIntervalSec: 5,
   bannersUpdatedAt: null,
   bannersDirty: false,
   // Direct Google Drive Data sàn Sync
@@ -198,6 +199,7 @@ function saveBootCache() {
       drafts: state.drafts,
       poolCount: state.poolCount,
       banners: state.banners,
+      bannersIntervalSec: state.bannersIntervalSec,
       bannersUpdatedAt: state.bannersUpdatedAt,
       overlayVersion: state.overlayVersion,
       overlayUpdatedAt: state.overlayUpdatedAt,
@@ -237,6 +239,7 @@ function restoreBootCache(token) {
     state.drafts = Array.isArray(snap.drafts) ? snap.drafts : [];
     state.poolCount = snap.poolCount || 0;
     state.banners = Array.isArray(snap.banners) ? snap.banners : [];
+    state.bannersIntervalSec = Number.isInteger(snap.bannersIntervalSec) ? snap.bannersIntervalSec : 5;
     state.bannersUpdatedAt = snap.bannersUpdatedAt || null;
     state.overlayVersion = snap.overlayVersion || 0;
     state.overlayUpdatedAt = snap.overlayUpdatedAt || null;
@@ -518,6 +521,7 @@ async function loadBootstrap({silent = false, forceFreshCatalogue = false} = {})
     state.drafts = boot.drafts || [];
     state.poolCount = boot.poolCount || 0;
     state.banners = Array.isArray(boot.banners) ? boot.banners : [];
+    state.bannersIntervalSec = Number.isInteger(boot.bannersIntervalSec) ? boot.bannersIntervalSec : 5;
     state.bannersUpdatedAt = boot.bannersUpdatedAt || null;
     state.bannersDirty = false;
     state.overlayVersion = boot.overlayVersion || 0;
@@ -2156,9 +2160,21 @@ function loadBannerIntoForm(idx) {
 
 function renderBannersView() {
   $('bannerListCount').textContent = state.banners.length;
+  const intervalSel = $('bnIntervalSec');
+  if (intervalSel) {
+    const valStr = String(Number.isInteger(state.bannersIntervalSec) ? state.bannersIntervalSec : 5);
+    if (![...intervalSel.options].some(o => o.value === valStr)) {
+      const opt = document.createElement('option');
+      opt.value = valStr;
+      opt.textContent = `${valStr} giây`;
+      intervalSel.insertBefore(opt, intervalSel.lastElementChild);
+    }
+    intervalSel.value = valStr;
+  }
+  const cadenceLabel = state.bannersIntervalSec > 0 ? `Tự chuyển mỗi ${state.bannersIntervalSec}s` : 'Chuyển thủ công';
   $('bannerSavedMeta').textContent = state.bannersDirty
-    ? '● Có thay đổi chưa xuất bản'
-    : (state.bannersUpdatedAt ? `Xuất bản: ${formatDateTime(state.bannersUpdatedAt)}` : 'Đang dùng banner mặc định');
+    ? `● Có thay đổi chưa xuất bản (${cadenceLabel})`
+    : (state.bannersUpdatedAt ? `${cadenceLabel} · Xuất bản: ${formatDateTime(state.bannersUpdatedAt)}` : `${cadenceLabel} · Đang dùng banner mặc định`);
   const box = $('bannerListContainer');
   if (!state.banners.length) {
     box.innerHTML = `<div class="empty-state"><strong>Chưa có banner tùy chỉnh</strong>Website <strong>antinpharma.vn</strong> hiện đang tự hiển thị dải quảng cáo mặc định cho các hãng dược nổi bật (Domesco, DHG Pharma, Traphaco, Mega We Care &amp; nút đặt quảng cáo).<br>Hãy tạo banner riêng ở khung bên phải rồi bấm <strong>Lưu &amp; Xuất bản lên web</strong>!</div>`;
@@ -2198,15 +2214,20 @@ async function saveBannersToServer() {
   const btn = $('saveBannersBtn');
   btn.disabled = true;
   try {
-    const res = await apiPost('/seller/banners/save', {banners: state.banners});
+    const res = await apiPost('/seller/banners/save', {
+      banners: state.banners,
+      intervalSec: state.bannersIntervalSec,
+    });
     state.banners = res.banners || [];
+    state.bannersIntervalSec = Number.isInteger(res.bannersIntervalSec) ? res.bannersIntervalSec : state.bannersIntervalSec;
     state.bannersUpdatedAt = res.bannersUpdatedAt || null;
     state.overlayVersion = res.overlayVersion;
     state.overlayUpdatedAt = res.overlayUpdatedAt;
     state.bannersDirty = false;
     updateSidebarBadges();
     renderBannersView();
-    toast(`Đã xuất bản ${state.banners.length} banner quảng cáo hãng dược lên antinpharma.vn!`);
+    const cadenceMsg = state.bannersIntervalSec > 0 ? ` (tự chuyển mỗi ${state.bannersIntervalSec} giây)` : ' (chuyển thủ công)';
+    toast(`Đã xuất bản ${state.banners.length} banner quảng cáo hãng dược lên antinpharma.vn${cadenceMsg}!`);
   } catch (err) {
     toast(err.message, 'err');
   } finally {
@@ -3071,6 +3092,12 @@ function bindEvents() {
   $('addBannerBtn').addEventListener('click', () => { resetBannerForm(); $('bnBrand').focus(); });
   $('resetBannerFormBtn').addEventListener('click', resetBannerForm);
   $('saveBannersBtn').addEventListener('click', () => void saveBannersToServer());
+  $('bnIntervalSec')?.addEventListener('change', e => {
+    const sec = Number(e.target.value);
+    state.bannersIntervalSec = Number.isInteger(sec) && (sec === 0 || (sec >= 2 && sec <= 30)) ? sec : 5;
+    state.bannersDirty = true;
+    renderBannersView();
+  });
   $('bnImageUrl').addEventListener('input', e => { $('bnClearImage').hidden = !e.target.value.trim(); });
   $('bnClearImage').addEventListener('click', () => { $('bnImageUrl').value = ''; $('bnClearImage').hidden = true; $('bnUploadStatus').textContent = ''; });
   $('bnImageFile').addEventListener('change', async e => {
