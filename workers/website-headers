@@ -21,6 +21,7 @@
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
 /images/sheet/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 https://antin-website.minhtran123hehe.workers.dev/*
