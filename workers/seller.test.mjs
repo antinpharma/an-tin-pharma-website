@@ -390,11 +390,22 @@ test('MISA inventory endpoint requires admin auth, parses TongHop_SKU + GiaTon_A
     fetches++;
     if (String(url).includes('gid=1348180310')) return new Response(summaryCsv);
     if (String(url).includes('gid=838681155')) return new Response(detailCsv);
+    if (String(url).includes('/data/catalogue-status.json')) {
+      return Response.json({checkedAt: '2026-12-20T04:17:00.000Z', sourceLabel: '20/12/2026'});
+    }
     return new Response('not found', {status: 404});
   });
 
   const st = makeStorage();
   const {env} = makeEnv(st, {MISA_SHEET_ID: '1fxi9eZOEHIfXnhJiXmzj8sBtdUQz-EQMqoOz1P-1_OE', MISA_SUMMARY_GID: '1348180310', MISA_DETAIL_GID: '838681155'});
+
+  // Preflight OPTIONS caches CORS for 24 hours to eliminate redundant preflights
+  const preflight = await worker.fetch(new Request('https://worker.test/seller/bootstrap', {
+    method: 'OPTIONS',
+    headers: {Origin: 'https://sellercenter.antinpharma.vn'},
+  }), env);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('Access-Control-Max-Age'), '86400');
 
   // Must require Seller Center admin login
   assert.equal((await sellerPost(env, '/seller/misa', {})).status, 401);
@@ -406,10 +417,23 @@ test('MISA inventory endpoint requires admin auth, parses TongHop_SKU + GiaTon_A
   assert.equal(res1.cached, false);
   assert.equal(fetches, 2);
 
+  // Persistent MISA stock map & chunked metadata are stored in DO storage
+  assert.deepEqual((await st.storage.get('seller:misa:stocks'))?.stocks, {'7361': 11070, '009': 0});
+  assert.equal((await st.storage.get('seller:misa:meta'))?.chunkCount, 1);
+
   // Second call hits cache without extra fetches
   const res2 = await (await sellerPost(env, '/seller/misa', {}, token)).json();
   assert.equal(res2.cached, true);
   assert.equal(fetches, 2);
+
+  // Lightweight bootstrap returns misaStocks + misaSummary + sheetSyncStatus without proxying catalogue.js
+  const bootLite = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: false, includeStatus: true}, token)).json();
+  assert.equal(bootLite.ok, true);
+  assert.equal(bootLite.baseProducts, null);
+  assert.deepEqual(bootLite.misaStocks, {'7361': 11070, '009': 0});
+  assert.equal(bootLite.misaSummary.total, 2);
+  assert.equal(bootLite.misaSummary.inStockCount, 1);
+  assert.equal(bootLite.sheetSyncStatus?.sourceLabel, '20/12/2026');
 });
 
 test('POST /admin/prices stores private bdStocks for /seller/bootstrap without leaking publicly', async () => {

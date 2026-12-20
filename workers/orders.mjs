@@ -7,6 +7,7 @@ const MAX_BODY = 16000;
 const MAX_PRICE_BODY = 256000;
 const MAX_SELLER_BODY = 600000;
 const SELLER_PATHS = ['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders'];
+const SELLER_MUTATION_PATHS = new Set(['/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/banners/save','/seller/sheet-sync/push']);
 const DAY = 86400000;
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
@@ -90,23 +91,35 @@ export function readCatalogue(source){
   return products;
 }
 
+const catalogueCache = new Map();
+
 async function fetchCatalogue(url){
   // Retry only this read, before reserving a delivery. Never retry Zalo sends.
+  const cached = catalogueCache.get(url);
   for(let attempt=0;attempt<2;attempt++){
     let source;
     try{
-      const res=await fetch(url,{signal:AbortSignal.timeout(8000),redirect:'manual',cache:'no-store'});
+      const headers = cached?.etag ? {'If-None-Match': cached.etag} : {};
+      const res=await fetch(url,{headers,signal:AbortSignal.timeout(8000),redirect:'manual',cache:'no-store'});
+      if(res.status===304 && cached?.products){
+        await res.body?.cancel();
+        return cached.products;
+      }
       if(!res.ok){
         await res.body?.cancel();
         if(attempt===0 && [408,429,500,502,503,504].includes(res.status)) continue;
         break;
       }
+      const etag = res.headers?.get?.('etag') || '';
       source=await res.text();
-    }catch{
+      const products = readCatalogue(source);
+      if(etag) catalogueCache.set(url, {etag, products, ts: Date.now()});
+      return products;
+    }catch(err){
+      if(err instanceof OrderError) throw err;
       if(attempt===0) continue;
       break;
     }
-    return readCatalogue(source);
   }
   throw new OrderError('Chưa tải được danh mục để kiểm tra giá và tồn kho. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
 }
@@ -190,23 +203,38 @@ async function zalo(env,method,data){
 }
 
 export default {
-  async fetch(request,env){
+  async fetch(request,env,ctx){
     const reqUrl=new URL(request.url);
     const path=reqUrl.pathname;
     const workerOrigin=reqUrl.origin;
+    const edgeCache=typeof caches!=='undefined'&&caches?.default?caches.default:null;
     if(request.method==='GET' && (path==='/catalog/overlay' || path.startsWith('/media/'))){
+      const cacheKey=edgeCache?new Request(workerOrigin+path,{method:'GET'}):null;
+      if(edgeCache && cacheKey){
+        const cached=await edgeCache.match(cacheKey).catch(()=>null);
+        if(cached) return cached;
+      }
       const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
       const internalPath=path==='/catalog/overlay'?`/catalog/overlay?origin=${encodeURIComponent(workerOrigin)}`:path;
       const publicRes=await stub.fetch(new Request('https://internal'+internalPath,{method:'GET'}));
       const headers=new Headers(publicRes.headers);
       headers.set('Access-Control-Allow-Origin','*');
-      return new Response(publicRes.body,{status:publicRes.status,headers});
+      if(path==='/catalog/overlay' && publicRes.ok){
+        headers.set('Cache-Control','public, max-age=15, s-maxage=30, stale-while-revalidate=60');
+      }
+      const out=new Response(publicRes.body,{status:publicRes.status,headers});
+      if(edgeCache && cacheKey && out.ok){
+        const putPromise=edgeCache.put(cacheKey,out.clone()).catch(()=>{});
+        if(ctx?.waitUntil) ctx.waitUntil(putPromise);
+        else await putPromise;
+      }
+      return out;
     }
     const origin=request.headers.get('Origin');
     const admin=path.startsWith('/admin/');
     const allowedOrigins=String(env.ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
     const allowedOrigin=origin && allowedOrigins.includes(origin)?origin:'';
-    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Vary':'Origin'};
+    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Max-Age':'86400','Vary':'Origin'};
     if(!admin && !allowedOrigin) return json({error:'Nguồn yêu cầu không hợp lệ.'},403);
     if(!admin && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors});
     let response;
@@ -226,6 +254,11 @@ export default {
       if(SELLER_PATHS.includes(path)){
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
+        if(edgeCache && response.ok && SELLER_MUTATION_PATHS.has(path)){
+          const delPromise=edgeCache.delete(new Request(workerOrigin+'/catalog/overlay',{method:'GET'})).catch(()=>{});
+          if(ctx?.waitUntil) ctx.waitUntil(delPromise);
+          else await delPromise;
+        }
       }else if(path==='/auth/reset/request'){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         const reqRes=await accounts.fetch(new Request('https://internal/auth/reset/request',{method:'POST',headers,body:JSON.stringify(body)}));

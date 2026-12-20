@@ -1,7 +1,7 @@
 import {
   stripAccents, parseCsv, parseXlsx, parseJsonTable,
   detectHeaderMapping, normalizeImportRows, exportProductsToCsv,
-} from './spreadsheet.js';
+} from './spreadsheet.js?v=20261220-perf-1';
 
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
@@ -10,6 +10,11 @@ const CATEGORIES = Array.isArray(CFG.CATEGORIES) && CFG.CATEGORIES.length
   ? CFG.CATEGORIES
   : ['Thuốc kê đơn', 'Thuốc không kê đơn', 'Thực phẩm chức năng', 'Dược mỹ phẩm', 'Thiết bị và vật tư y tế', 'Hàng tiêu dùng', 'Khác'];
 const TOKEN_KEY = 'antin-seller-token-v1';
+const BOOT_CACHE_KEY = 'antin-seller-boot-cache-v1';
+const BOOT_CACHE_MAX_AGE = 30 * 60000;
+let productSearchTimer = null;
+let reportSearchTimer = null;
+let catalogueScriptPromise = null;
 
 const state = {
   token: '',
@@ -54,6 +59,10 @@ const state = {
   bdStocks: {},
   bdStocksUpdatedAt: null,
   minTotalStock: 10,
+  misaStocks: {},
+  misaStocksLoaded: false,
+  misaTotal: 0,
+  misaInStockCount: 0,
   misaItems: [],
   misaMap: new Map(),
   misaWarehouses: [],
@@ -162,6 +171,118 @@ function clearSession() {
   state.token = '';
   state.admin = null;
   try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  try { sessionStorage.removeItem(BOOT_CACHE_KEY); } catch {}
+}
+
+function saveBootCache() {
+  if (!state.token || !state.baseProducts.length) return;
+  try {
+    sessionStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({
+      ts: Date.now(),
+      tokenPrefix: state.token.slice(0, 12),
+      admin: state.admin,
+      baseProducts: state.baseProducts,
+      sheetPrices: state.sheetPrices,
+      bdStocks: state.bdStocks,
+      bdStocksUpdatedAt: state.bdStocksUpdatedAt,
+      minTotalStock: state.minTotalStock,
+      misaStocks: state.misaStocksLoaded ? state.misaStocks : null,
+      misaSummary: state.misaStocksLoaded ? {
+        updatedAt: state.misaUpdatedAt,
+        total: state.misaTotal,
+        inStockCount: state.misaInStockCount,
+        warehouses: state.misaWarehouses,
+      } : null,
+      sheetSync: state.sheetSync,
+      sheetSyncStatus: state.sheetSyncStatus,
+      overrides: state.overrides,
+      drafts: state.drafts,
+      poolCount: state.poolCount,
+      banners: state.banners,
+      bannersUpdatedAt: state.bannersUpdatedAt,
+      overlayVersion: state.overlayVersion,
+      overlayUpdatedAt: state.overlayUpdatedAt,
+      pricesUpdatedAt: state.pricesUpdatedAt,
+    }));
+  } catch {}
+}
+
+function restoreBootCache(token) {
+  if (!token) return false;
+  try {
+    const raw = sessionStorage.getItem(BOOT_CACHE_KEY);
+    if (!raw) return false;
+    const snap = JSON.parse(raw);
+    if (!snap || snap.tokenPrefix !== token.slice(0, 12)) return false;
+    if (!Number.isFinite(snap.ts) || Date.now() - snap.ts > BOOT_CACHE_MAX_AGE) return false;
+    if (!Array.isArray(snap.baseProducts) || !snap.baseProducts.length) return false;
+    state.admin = snap.admin || null;
+    state.baseProducts = snap.baseProducts;
+    state.sheetPrices = snap.sheetPrices || {};
+    state.bdStocks = snap.bdStocks || {};
+    state.bdStocksUpdatedAt = snap.bdStocksUpdatedAt || null;
+    state.minTotalStock = Number.isInteger(snap.minTotalStock) && snap.minTotalStock > 0 ? snap.minTotalStock : 10;
+    if (snap.misaStocks && typeof snap.misaStocks === 'object') {
+      state.misaStocks = snap.misaStocks;
+      state.misaStocksLoaded = true;
+    }
+    if (snap.misaSummary) {
+      state.misaUpdatedAt = snap.misaSummary.updatedAt || '';
+      state.misaTotal = snap.misaSummary.total || 0;
+      state.misaInStockCount = snap.misaSummary.inStockCount || 0;
+      state.misaWarehouses = Array.isArray(snap.misaSummary.warehouses) ? snap.misaSummary.warehouses : [];
+    }
+    state.sheetSync = snap.sheetSync || null;
+    state.sheetSyncStatus = snap.sheetSyncStatus || null;
+    state.overrides = snap.overrides || {};
+    state.drafts = Array.isArray(snap.drafts) ? snap.drafts : [];
+    state.poolCount = snap.poolCount || 0;
+    state.banners = Array.isArray(snap.banners) ? snap.banners : [];
+    state.bannersUpdatedAt = snap.bannersUpdatedAt || null;
+    state.overlayVersion = snap.overlayVersion || 0;
+    state.overlayUpdatedAt = snap.overlayUpdatedAt || null;
+    state.pricesUpdatedAt = snap.pricesUpdatedAt || null;
+    $('adminDisplayName').textContent = state.admin?.name || 'An Tín Pharma';
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadBaseCatalogueFromCdn({forceReload = false} = {}) {
+  if (!forceReload && Array.isArray(window.ANTIN_PRODUCTS) && window.ANTIN_PRODUCTS.length) {
+    return Promise.resolve(window.ANTIN_PRODUCTS);
+  }
+  if (!forceReload && catalogueScriptPromise) return catalogueScriptPromise;
+  const promise = new Promise(resolve => {
+    let settled = false;
+    const finish = products => {
+      if (settled) return;
+      settled = true;
+      resolve(Array.isArray(products) && products.length ? products : null);
+    };
+    const timer = setTimeout(() => finish(null), 5000);
+    const old = document.getElementById('scCatalogueScript');
+    if (old) old.remove();
+    const s = document.createElement('script');
+    s.id = 'scCatalogueScript';
+    s.async = true;
+    s.src = `${STOREFRONT_URL}/catalogue.js${forceReload ? `?t=${Date.now()}` : ''}`;
+    s.onload = () => {
+      clearTimeout(timer);
+      finish(window.ANTIN_PRODUCTS);
+    };
+    s.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    document.head.appendChild(s);
+  });
+  catalogueScriptPromise = promise;
+  promise.finally(() => {
+    if (catalogueScriptPromise === promise) catalogueScriptPromise = null;
+  });
+  return promise;
 }
 
 function showLogin(errorMsg = '') {
@@ -206,7 +327,8 @@ function rebuildProducts() {
     const sheetPriceAtEdit = over?.sheetPriceAtEdit || '';
     const drivePriceChangedAfterEdit = Boolean(isManualPrice && sheetPriceAtEdit && sheetPrice && sheetPrice !== sheetPriceAtEdit);
     // Stock ALWAYS follows Kho Bình Dương (BD) & Kho Đà Nẵng (MISA - BD) calculation.
-    const liveStock = state.misaLoaded ? getStockInfo(id) : null;
+    const hasAnyMisa = state.misaLoaded || state.misaStocksLoaded;
+    const liveStock = hasAnyMisa ? getStockInfo(id) : null;
     const availability = liveStock ? liveStock.ruleState : (base.availability || 'unknown');
     const next = {
       productId: id,
@@ -256,7 +378,8 @@ function rebuildProducts() {
   for (const over of Object.values(state.overrides)) {
     const id = String(over?.productId || '');
     if (!id || baseById.has(id) || over.mode !== 'custom') continue;
-    const liveStock = state.misaLoaded ? getStockInfo(id) : null;
+    const hasAnyMisa = state.misaLoaded || state.misaStocksLoaded;
+    const liveStock = hasAnyMisa ? getStockInfo(id) : null;
     const availability = liveStock ? liveStock.ruleState : (over.availability || 'in_stock');
     const priceSyncedToDrive = Boolean(
       (over.priceSyncedAt && (!over.priceUpdatedAt || over.priceSyncedAt >= over.priceUpdatedAt))
@@ -334,10 +457,10 @@ function updateSidebarBadges() {
   $('navDraftsCount').textContent = state.drafts.length;
   $('importPoolBadge').textContent = state.poolCount;
   $('pickerPoolCount').textContent = state.poolCount;
-  if ($('pickerMisaCount')) $('pickerMisaCount').textContent = state.misaItems.length;
+  if ($('pickerMisaCount')) $('pickerMisaCount').textContent = state.misaLoaded ? state.misaItems.length : state.misaTotal;
   const mismatchEl = $('navMismatchCount');
   if (mismatchEl) {
-    const mismatchCount = state.misaLoaded ? getRuleMismatchedProducts().length : 0;
+    const mismatchCount = (state.misaLoaded || state.misaStocksLoaded) ? getRuleMismatchedProducts().length : 0;
     mismatchEl.textContent = mismatchCount;
     mismatchEl.hidden = mismatchCount === 0;
   }
@@ -366,19 +489,37 @@ function initClassificationSelectors() {
   }
 }
 
-async function loadBootstrap({silent = false} = {}) {
+async function loadBootstrap({silent = false, forceFreshCatalogue = false} = {}) {
   if (!silent) $('globalLoading').hidden = false;
   try {
-    const [boot, statusRes] = await Promise.all([
-      apiPost('/seller/bootstrap', {includeCatalogue: true}),
-      fetch(`${STOREFRONT_URL}/data/catalogue-status.json?t=${Date.now()}`, {cache: 'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null),
+    // Load lightweight DO metadata (~35 KB) in parallel with edge-cached catalogue.js from CDN.
+    let [boot, cdnProducts] = await Promise.all([
+      apiPost('/seller/bootstrap', {includeCatalogue: false, includeStatus: true}),
+      loadBaseCatalogueFromCdn({forceReload: forceFreshCatalogue}),
     ]);
+    if (!Array.isArray(cdnProducts) || !cdnProducts.length) {
+      boot = await apiPost('/seller/bootstrap', {includeCatalogue: true, includeStatus: true});
+    }
     state.admin = boot.admin;
-    state.baseProducts = Array.isArray(boot.baseProducts) ? boot.baseProducts : [];
+    state.baseProducts = Array.isArray(cdnProducts) && cdnProducts.length
+      ? cdnProducts
+      : (Array.isArray(boot.baseProducts) ? boot.baseProducts : []);
     state.sheetPrices = boot.sheetPrices || {};
     state.bdStocks = boot.bdStocks || {};
     state.bdStocksUpdatedAt = boot.bdStocksUpdatedAt || null;
     state.minTotalStock = Number.isInteger(boot.minTotalStock) && boot.minTotalStock > 0 ? boot.minTotalStock : 10;
+    if (boot.misaStocks && typeof boot.misaStocks === 'object') {
+      state.misaStocks = boot.misaStocks;
+      state.misaStocksLoaded = true;
+    }
+    if (boot.misaSummary) {
+      state.misaUpdatedAt = boot.misaSummary.updatedAt || state.misaUpdatedAt;
+      state.misaTotal = boot.misaSummary.total || state.misaTotal;
+      state.misaInStockCount = boot.misaSummary.inStockCount || state.misaInStockCount;
+      if (Array.isArray(boot.misaSummary.warehouses) && boot.misaSummary.warehouses.length && !state.misaWarehouses.length) {
+        state.misaWarehouses = boot.misaSummary.warehouses;
+      }
+    }
     state.sheetSync = boot.sheetSync || null;
     state.overrides = boot.overrides || {};
     state.drafts = boot.drafts || [];
@@ -389,15 +530,19 @@ async function loadBootstrap({silent = false} = {}) {
     state.overlayVersion = boot.overlayVersion || 0;
     state.overlayUpdatedAt = boot.overlayUpdatedAt || null;
     state.pricesUpdatedAt = boot.pricesUpdatedAt || null;
-    state.sheetSyncStatus = statusRes;
+    if (boot.sheetSyncStatus) state.sheetSyncStatus = boot.sheetSyncStatus;
 
     $('adminDisplayName').textContent = state.admin?.name || 'An Tín Pharma';
     rebuildProducts();
     renderCurrentView();
+    saveBootCache();
     if (boot.catalogueError) toast(`Cảnh báo: ${boot.catalogueError}`, 'err');
-    // Load MISA full inventory in background so the "Kho MISA" tab count & stock hints are ready immediately.
-    void loadMisaInventory({refresh: false, silent: true});
+    // Only fetch full 500 KB MISA table immediately if DO hasn't persisted misaStocks yet or user is on MISA tab.
+    if (!state.misaStocksLoaded || (state.view === 'products' && state.statusTab === 'misa' && !state.misaLoaded)) {
+      void loadMisaInventory({refresh: false, silent: true});
+    }
   } catch (err) {
+    if (!state.token) return;
     toast(err.message || 'Không tải được dữ liệu Seller Center.', 'err');
   } finally {
     $('globalLoading').hidden = true;
@@ -416,6 +561,14 @@ async function loadMisaInventory({refresh = false, silent = false} = {}) {
       haystack: stripAccents([item.code, item.name, item.unit, ...(item.warehouses || [])].join(' ')),
     }));
     state.misaMap = new Map(state.misaItems.map(item => [String(item.code), item]));
+    const fastStocks = {};
+    for (const item of state.misaItems) {
+      fastStocks[String(item.code)] = Math.max(0, Math.round(Number(item.stock) || 0));
+    }
+    state.misaStocks = fastStocks;
+    state.misaStocksLoaded = true;
+    state.misaTotal = state.misaItems.length;
+    state.misaInStockCount = state.misaItems.filter(i => i.stock > 0).length;
     state.misaWarehouses = Array.isArray(res.warehouses) ? res.warehouses : [];
     state.misaUpdatedAt = res.updatedAt || '';
     state.misaLoaded = true;
@@ -430,6 +583,8 @@ async function loadMisaInventory({refresh = false, silent = false} = {}) {
     updateSidebarBadges();
     rebuildProducts();
     renderCurrentView();
+    saveBootCache();
+    if ($('catalogPickerDialog')?.open) void refreshPickerResults();
     if (refresh && !silent) toast(`Đã đồng bộ ${state.misaItems.length.toLocaleString('vi-VN')} sản phẩm từ kho MISA.`);
   } catch (err) {
     state.misaError = err.message || 'Không tải được dữ liệu kho MISA.';
@@ -459,7 +614,10 @@ function guessCategoryFromMisa(item) {
 function getStockInfo(productId) {
   const id = String(productId);
   const misaInfo = state.misaMap.get(id);
-  const misa = misaInfo ? Math.max(0, Math.round(Number(misaInfo.stock) || 0)) : 0;
+  const hasFastMisa = state.misaStocksLoaded && Object.hasOwn(state.misaStocks, id);
+  const misa = misaInfo
+    ? Math.max(0, Math.round(Number(misaInfo.stock) || 0))
+    : (hasFastMisa ? Math.max(0, Math.round(Number(state.misaStocks[id]) || 0)) : 0);
   const hasBd = Object.hasOwn(state.bdStocks, id);
   const bd = hasBd ? Math.max(0, Math.round(Number(state.bdStocks[id]) || 0)) : 0;
   // Tồn thực tế Kho Đà Nẵng = Tồn MISA - Tồn kho sàn (BD).
@@ -473,7 +631,7 @@ function getStockInfo(productId) {
     misa, daNang, daNangRaw, misaLag, bd, total, threshold,
     inStockByRule,
     ruleState: inStockByRule ? 'in_stock' : 'out_of_stock',
-    hasMisa: Boolean(misaInfo),
+    hasMisa: Boolean(misaInfo || hasFastMisa),
     hasBd,
   };
 }
@@ -488,7 +646,7 @@ function getRuleMismatchedProducts() {
 
 function stockComboHtml(p, {showBar = false} = {}) {
   const st = getStockInfo(p.productId);
-  const loaded = state.misaLoaded || st.hasBd;
+  const loaded = state.misaLoaded || state.misaStocksLoaded || st.hasBd;
   if (!loaded) return '<span class="muted-sm">Đang tải tồn…</span>';
   const low = !st.inStockByRule;
   const dnPct = st.total > 0 ? Math.round((st.daNang / st.total) * 100) : 0;
@@ -621,7 +779,7 @@ function renderDashboard() {
     {label: 'Hết hàng (< 10)', value: outOfStock, sub: `${hiddenCount} mã đang ẩn`, cls: 'kpi-amber', tab: 'out_of_stock'},
     {label: '✍️ Giá tự chỉnh', value: manualPriceCount, sub: 'Khóa giá riêng trên web/Drive', cls: 'kpi-brand', tab: 'price_manual'},
     {label: '🤖 Giá Drive Daily', value: drivePriceCount, sub: 'Tự cập nhật mỗi ngày 11h17', cls: 'kpi-slate', tab: 'price_drive'},
-    {label: 'Danh mục kho MISA', value: state.misaItems.length, sub: `${state.misaItems.filter(i => i.stock > 0).length.toLocaleString('vi-VN')} mã còn tồn`, cls: 'kpi-blue', tab: 'misa'},
+    {label: 'Danh mục kho MISA', value: state.misaLoaded ? state.misaItems.length : state.misaTotal, sub: `${(state.misaLoaded ? state.misaItems.filter(i => i.stock > 0).length : state.misaInStockCount).toLocaleString('vi-VN')} mã còn tồn`, cls: 'kpi-blue', tab: 'misa'},
   ].map(k => `
     <button type="button" class="kpi-card ${k.cls}" ${k.tab ? `data-filter-tab="${k.tab}"` : `data-view-jump="${k.jump}"`}>
       <span class="kpi-label">${esc(k.label)}</span>
@@ -671,7 +829,7 @@ function renderSyncRows() {
     <div class="sync-row"><span>Nhãn nguồn Data sàn</span><strong>${esc(s?.sourceLabel || 'Không rõ')}</strong></div>
     <div class="sync-row"><span>Bảng giá riêng tư (Worker)</span><strong>${esc(formatDateTime(state.pricesUpdatedAt))}</strong></div>
     <div class="sync-row"><span>Lớp ghi đè Seller Center</span><strong>v${state.overlayVersion} · ${esc(formatDateTime(state.overlayUpdatedAt))}</strong></div>
-    <div class="sync-row"><span>Kho MISA AMIS</span><strong>${state.misaLoaded ? `${state.misaItems.length.toLocaleString('vi-VN')} mã · ${esc(state.misaUpdatedAt || 'Đã tải')}` : 'Đang tải…'}</strong></div>
+    <div class="sync-row"><span>Kho MISA AMIS</span><strong>${(state.misaLoaded || state.misaStocksLoaded) ? `${(state.misaLoaded ? state.misaItems.length : state.misaTotal).toLocaleString('vi-VN')} mã · ${esc(state.misaUpdatedAt || 'Đã đồng bộ')}` : 'Đang tải…'}</strong></div>
     <div class="sync-row"><span>Tồn Thuocsi Miền Nam (BD)</span><strong>${Object.keys(state.bdStocks).length ? `${Object.keys(state.bdStocks).length} mã · ${esc(formatDateTime(state.bdStocksUpdatedAt))}` : 'Chưa đồng bộ'}</strong></div>
     <div class="sync-row"><span>Quy tắc 2 kho</span><strong>Kho Đà Nẵng = MISA − BD · Tổng &lt; ${state.minTotalStock} ⇒ Hết hàng</strong></div>
     <div class="sync-row"><span>Ghi tự động vào Drive Data sàn</span><strong>${state.sheetSync?.configured ? '● Đã kết nối realtime' : '○ Chưa nối Apps Script (vào Cài đặt)'}</strong></div>
@@ -684,7 +842,7 @@ function renderSyncRows() {
 function thumbMarkup(p) {
   const src = resolveImgUrl(p.imageThumb || p.image);
   if (!src) return '<div class="prod-thumb">Ảnh</div>';
-  return `<div class="prod-thumb"><img src="${esc(src)}" alt="" loading="lazy"></div>`;
+  return `<div class="prod-thumb"><img src="${esc(src)}" alt="" width="44" height="44" loading="lazy" decoding="async" fetchpriority="low"></div>`;
 }
 
 function sourceBadge(p) {
@@ -784,11 +942,11 @@ function renderProductList() {
     ['misa', 'Kho MISA'],
   ];
 
-  const misaSearchMatched = getMisaSearchMatched();
+  const misaSearchMatched = state.misaLoaded ? getMisaSearchMatched() : [];
   $('productStatusTabs').innerHTML = tabDefs.map(([id, label]) => {
     const isMisa = id === 'misa';
     const count = isMisa
-      ? (state.misaLoaded ? misaSearchMatched.length : (state.misaLoading ? '…' : 0))
+      ? (state.misaLoaded ? misaSearchMatched.length : (state.misaLoading ? '…' : state.misaTotal))
       : baseMatched.filter(p => matchesStatusTab(p, id)).length;
     return `<button type="button" role="tab" class="status-tab ${isMisa ? 'status-tab-misa' : ''} ${state.statusTab === id ? 'active' : ''}" data-status-tab="${id}" aria-selected="${state.statusTab === id}">
       <span>${esc(label)}</span><span class="tab-count">${count}</span>
@@ -813,6 +971,7 @@ function renderProductList() {
   }
 
   if (isMisaTab) {
+    if (!state.misaLoaded && !state.misaLoading) void loadMisaInventory({refresh: false, silent: false});
     renderMisaTable(misaSearchMatched);
     return;
   }
@@ -1486,6 +1645,7 @@ function openCatalogPicker() {
   $('pickerSearch').value = '';
   $('clearPickerSearch').hidden = true;
   $('catalogPickerDialog').showModal();
+  if (!state.misaLoaded && !state.misaLoading) void loadMisaInventory({refresh: false, silent: true});
   void refreshPickerResults();
   setTimeout(() => $('pickerSearch').focus(), 40);
 }
@@ -2769,12 +2929,13 @@ function bindEvents() {
     }
   });
 
-  // Search & filters
+  // Search & filters (debounced for snappy typing across 770+ products & 1,400+ MISA items)
   $('productSearch').addEventListener('input', e => {
     state.search = e.target.value;
     $('clearProductSearch').hidden = !state.search;
     state.page = 1;
-    renderProductList();
+    clearTimeout(productSearchTimer);
+    productSearchTimer = setTimeout(() => renderProductList(), 120);
   });
   $('clearProductSearch').addEventListener('click', () => {
     $('productSearch').value = '';
@@ -2799,7 +2960,10 @@ function bindEvents() {
   $('nextProductPage').addEventListener('click', () => { state.page++; renderProductList(); });
 
   $('topbarRefresh').addEventListener('click', async () => {
-    await Promise.all([loadBootstrap(), loadMisaInventory({refresh: true, silent: true})]);
+    await Promise.all([
+      loadBootstrap({forceFreshCatalogue: true}),
+      loadMisaInventory({refresh: true, silent: true}),
+    ]);
     toast('Đã làm mới danh mục website và kho MISA.');
   });
 
@@ -2833,7 +2997,12 @@ function bindEvents() {
   });
 
   // Stock report view events
-  $('reportSearch').addEventListener('input', e => { state.reportSearch = e.target.value; state.reportPage = 1; renderStockReport(); });
+  $('reportSearch').addEventListener('input', e => {
+    state.reportSearch = e.target.value;
+    state.reportPage = 1;
+    clearTimeout(reportSearchTimer);
+    reportSearchTimer = setTimeout(() => renderStockReport(), 120);
+  });
   $('reportSort').addEventListener('change', e => { state.reportSort = e.target.value; state.reportPage = 1; renderStockReport(); });
   $('reportPageSize').addEventListener('change', e => { state.reportPageSize = Number(e.target.value) || 30; state.reportPage = 1; renderStockReport(); });
   $('prevReportPage').addEventListener('click', () => { if (state.reportPage > 1) { state.reportPage--; renderStockReport(); } });
@@ -3057,6 +3226,9 @@ function bindEvents() {
       document.querySelectorAll('.scope-tab').forEach(t => t.classList.toggle('active', t === tab));
       state.pickerScope = tab.dataset.scope;
       state.pickerPage = 1;
+      if ((state.pickerScope === 'misa' || state.pickerScope === 'all') && !state.misaLoaded && !state.misaLoading) {
+        void loadMisaInventory({refresh: false, silent: true});
+      }
       void refreshPickerResults();
     });
   });
@@ -3258,8 +3430,23 @@ function bindEvents() {
 // ============================================================
 // BOOT
 // ============================================================
+function bindAsyncClassificationScripts() {
+  const onReady = () => {
+    initClassificationSelectors();
+    if (state.products.length) {
+      rebuildProducts();
+      renderCurrentView();
+    }
+  };
+  const g = document.getElementById('scGroupsScript');
+  if (g && !window.ANTIN_GROUPS) g.addEventListener('load', onReady, {once: true});
+  const d = document.getElementById('scDeptsScript');
+  if (d && !window.ANTIN_DEPARTMENTS) d.addEventListener('load', onReady, {once: true});
+}
+
 async function init() {
   initClassificationSelectors();
+  bindAsyncClassificationScripts();
   bindEvents();
 
   let savedToken = '';
@@ -3269,16 +3456,12 @@ async function init() {
     return;
   }
   state.token = savedToken;
-  try {
-    const me = await apiPost('/seller/me', {});
-    state.admin = me.admin;
-    showApp();
-    setView('products');
-    await loadBootstrap();
-  } catch {
-    clearSession();
-    showLogin();
-  }
+  showApp();
+  const hydrated = restoreBootCache(savedToken);
+  if (hydrated) rebuildProducts();
+  setView('products');
+  // Skip redundant /seller/me round-trip: /seller/bootstrap validates the session directly (401 -> loginGate).
+  await loadBootstrap({silent: hydrated});
 }
 
 void init();

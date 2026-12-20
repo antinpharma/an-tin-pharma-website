@@ -7,9 +7,14 @@ const LOGIN_WINDOW = 15 * 60000;
 const MAX_LOGIN_ATTEMPTS = 8;
 const MAX_MEDIA_BYTES = 350 * 1024;
 const MAX_BULK_ITEMS = 500;
-const MISA_CACHE_TTL = 5 * 60000;
+const MISA_CACHE_TTL = 10 * 60000;
+const MISA_STALE_TTL = 24 * HOUR;
+const MISA_CHUNK_SIZE = 300;
+const STATUS_CACHE_TTL = 5 * 60000;
 const SCRYPT_OPTIONS = {N: 16384, r: 8, p: 5, dkLen: 32};
 const misaMemoryCache = new Map();
+const misaInFlight = new Map();
+const sheetStatusMemoryCache = new Map();
 
 const encoder = new TextEncoder();
 const hex = bytes => [...bytes].map(n => n.toString(16).padStart(2, '0')).join('');
@@ -995,7 +1000,8 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   }
 
   if (path === '/seller/bootstrap') {
-    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord, sheetCfg] = await Promise.all([
+    const misaCfg = getMisaConfig(env);
+    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord, sheetCfg, misaStockRecord, sheetSyncStatus] = await Promise.all([
       storage.get('prices:current'),
       storage.get('stocks:current'),
       getAllSellerItems(storage),
@@ -1004,7 +1010,16 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       storage.get('seller:meta'),
       storage.get('seller:banners'),
       getSheetSyncConfig(storage, env),
+      storage.get('seller:misa:stocks'),
+      body?.includeStatus === true ? fetchSheetSyncStatus(env.CATALOGUE_URL) : null,
     ]);
+    // Keep persistent MISA cache warm in the background without blocking /seller/bootstrap.
+    if (misaCfg && typeof state?.waitUntil === 'function') {
+      const stockTs = misaStockRecord?.cacheKey === misaCfg.cacheKey ? Date.parse(misaStockRecord.fetchedAt || '') : 0;
+      if (!Number.isFinite(stockTs) || Date.now() - stockTs >= MISA_CACHE_TTL) {
+        state.waitUntil(fetchAndStoreMisa(storage, misaCfg).catch(() => {}));
+      }
+    }
     let baseProducts = null;
     let catalogueError = null;
     if (body?.includeCatalogue !== false && typeof fetchCatalogue === 'function' && env.CATALOGUE_URL) {
@@ -1015,6 +1030,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       }
     }
     const drafts = draftEntries.map(([, d]) => d).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    const validMisaStock = misaStockRecord && (!misaCfg || misaStockRecord.cacheKey === misaCfg.cacheKey) ? misaStockRecord : null;
     return json({
       ok: true,
       admin: session.admin,
@@ -1025,6 +1041,15 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       bdStocks: stockRecord?.bdStocks || {},
       bdStocksUpdatedAt: stockRecord?.updatedAt || null,
       minTotalStock: 10,
+      misaStocks: validMisaStock?.stocks || null,
+      misaSummary: validMisaStock ? {
+        updatedAt: validMisaStock.updatedAt || '',
+        fetchedAt: validMisaStock.fetchedAt || null,
+        total: validMisaStock.total || 0,
+        inStockCount: validMisaStock.inStockCount || 0,
+        warehouses: Array.isArray(validMisaStock.warehouses) ? validMisaStock.warehouses : [],
+      } : null,
+      sheetSyncStatus: sheetSyncStatus || null,
       sheetSync: publicSheetSyncStatus(sheetCfg),
       overrides: itemsMap,
       drafts,
@@ -1508,18 +1533,144 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   }
 
   if (path === '/seller/misa') {
-    const sheetId = cleanLine(env.MISA_SHEET_ID || '', 80);
-    if (!/^[A-Za-z0-9_-]{20,80}$/.test(sheetId)) {
+    const misaCfg = getMisaConfig(env);
+    if (!misaCfg) {
       throw new SellerError('Chưa cấu hình bảng Google Sheet kho MISA (MISA_SHEET_ID).', 503);
     }
-    const summaryGid = cleanLine(env.MISA_SUMMARY_GID || '1348180310', 20);
-    const detailGid = cleanLine(env.MISA_DETAIL_GID || '838681155', 20);
     const forceRefresh = body?.refresh === true;
-    const cacheKey = `${sheetId}:${summaryGid}:${detailGid}`;
-    const cached = misaMemoryCache.get(cacheKey);
-    if (!forceRefresh && cached && Date.now() - cached.ts < MISA_CACHE_TTL) {
-      return json({...cached.data, cached: true});
+    const {cacheKey} = misaCfg;
+    if (!forceRefresh) {
+      let cached = misaMemoryCache.get(cacheKey);
+      if (!cached) {
+        const stored = await readMisaFromStorage(storage, cacheKey);
+        if (stored) {
+          cached = stored;
+          misaMemoryCache.set(cacheKey, stored);
+        }
+      }
+      if (cached) {
+        const age = Date.now() - cached.ts;
+        if (age < MISA_CACHE_TTL) {
+          return json({...cached.data, cached: true});
+        }
+        if (age < MISA_STALE_TTL) {
+          if (typeof state?.waitUntil === 'function') {
+            state.waitUntil(fetchAndStoreMisa(storage, misaCfg).catch(() => {}));
+          }
+          return json({...cached.data, cached: true, stale: true});
+        }
+      }
     }
+    const payload = await fetchAndStoreMisa(storage, misaCfg);
+    return json({...payload, cached: false});
+  }
+
+  throw new SellerError('Không tìm thấy chức năng Seller Center.', 404);
+}
+
+function getMisaConfig(env) {
+  const sheetId = cleanLine(env?.MISA_SHEET_ID || '', 80);
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(sheetId)) return null;
+  const summaryGid = cleanLine(env?.MISA_SUMMARY_GID || '1348180310', 20);
+  const detailGid = cleanLine(env?.MISA_DETAIL_GID || '838681155', 20);
+  return {sheetId, summaryGid, detailGid, cacheKey: `${sheetId}:${summaryGid}:${detailGid}`};
+}
+
+async function fetchSheetSyncStatus(catalogueUrl) {
+  if (!catalogueUrl) return null;
+  let statusUrl;
+  try {
+    statusUrl = new URL('/data/catalogue-status.json', catalogueUrl).toString();
+  } catch {
+    return null;
+  }
+  const cached = sheetStatusMemoryCache.get(statusUrl);
+  if (cached && Date.now() - cached.ts < STATUS_CACHE_TTL) return cached.data;
+  try {
+    const res = await fetch(statusUrl, {signal: AbortSignal.timeout(2500)});
+    if (!res.ok) return cached?.data || null;
+    const data = await res.json();
+    if (data && typeof data === 'object') {
+      sheetStatusMemoryCache.set(statusUrl, {ts: Date.now(), data});
+      return data;
+    }
+  } catch {}
+  return cached?.data || null;
+}
+
+async function readMisaFromStorage(storage, cacheKey) {
+  const meta = await storage.get('seller:misa:meta');
+  if (!meta || meta.cacheKey !== cacheKey || !Number.isInteger(meta.chunkCount) || meta.chunkCount < 0) return null;
+  const ts = Date.parse(meta.fetchedAt || '');
+  if (!Number.isFinite(ts)) return null;
+  const chunkPromises = [];
+  for (let i = 0; i < meta.chunkCount; i++) {
+    chunkPromises.push(storage.get(`seller:misa:chunk:${i}`));
+  }
+  const chunks = await Promise.all(chunkPromises);
+  const items = [];
+  for (const ch of chunks) {
+    if (!Array.isArray(ch)) return null;
+    for (const item of ch) items.push(item);
+  }
+  return {
+    ts,
+    data: {
+      ok: true,
+      updatedAt: meta.updatedAt || '',
+      warehouses: Array.isArray(meta.warehouses) ? meta.warehouses : [],
+      total: items.length,
+      inStockCount: meta.inStockCount || 0,
+      items,
+      fetchedAt: meta.fetchedAt,
+    },
+  };
+}
+
+async function writeMisaToStorage(storage, cacheKey, payload) {
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const stocks = {};
+  for (const it of items) {
+    if (it?.code) stocks[String(it.code)] = Math.max(0, Math.round(Number(it.stock) || 0));
+  }
+  const prevMeta = await storage.get('seller:misa:meta');
+  const prevChunks = Number.isInteger(prevMeta?.chunkCount) ? prevMeta.chunkCount : 0;
+  const chunkCount = Math.ceil(items.length / MISA_CHUNK_SIZE);
+  const puts = [
+    storage.put('seller:misa:stocks', {
+      cacheKey,
+      updatedAt: payload.updatedAt || '',
+      fetchedAt: payload.fetchedAt,
+      total: items.length,
+      inStockCount: payload.inStockCount || 0,
+      warehouses: Array.isArray(payload.warehouses) ? payload.warehouses : [],
+      stocks,
+    }),
+    storage.put('seller:misa:meta', {
+      cacheKey,
+      updatedAt: payload.updatedAt || '',
+      fetchedAt: payload.fetchedAt,
+      total: items.length,
+      inStockCount: payload.inStockCount || 0,
+      warehouses: Array.isArray(payload.warehouses) ? payload.warehouses : [],
+      chunkCount,
+    }),
+  ];
+  for (let i = 0; i < chunkCount; i++) {
+    puts.push(storage.put(`seller:misa:chunk:${i}`, items.slice(i * MISA_CHUNK_SIZE, (i + 1) * MISA_CHUNK_SIZE)));
+  }
+  await Promise.all(puts);
+  if (prevChunks > chunkCount) {
+    const staleKeys = [];
+    for (let i = chunkCount; i < prevChunks; i++) staleKeys.push(`seller:misa:chunk:${i}`);
+    await storage.delete(staleKeys);
+  }
+}
+
+async function fetchAndStoreMisa(storage, {sheetId, summaryGid, detailGid, cacheKey}) {
+  const existing = misaInFlight.get(cacheKey);
+  if (existing) return existing;
+  const run = (async () => {
     const fetchCsv = async gid => {
       const url = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`;
       const res = await fetch(url, {redirect: 'follow', signal: AbortSignal.timeout(15000)});
@@ -1537,10 +1688,15 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     const parsed = parseMisaInventoryCsv(summaryCsv, detailCsv);
     const payload = {ok: true, ...parsed, fetchedAt: new Date().toISOString()};
     misaMemoryCache.set(cacheKey, {ts: Date.now(), data: payload});
-    return json({...payload, cached: false});
+    await writeMisaToStorage(storage, cacheKey, payload).catch(() => {});
+    return payload;
+  })();
+  misaInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    if (misaInFlight.get(cacheKey) === run) misaInFlight.delete(cacheKey);
   }
-
-  throw new SellerError('Không tìm thấy chức năng Seller Center.', 404);
 }
 
 function parseSimpleCsvRows(text) {
