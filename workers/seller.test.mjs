@@ -434,6 +434,23 @@ test('MISA inventory endpoint requires admin auth, parses TongHop_SKU + GiaTon_A
   assert.equal(bootLite.misaSummary.total, 2);
   assert.equal(bootLite.misaSummary.inStockCount, 1);
   assert.equal(bootLite.sheetSyncStatus?.sourceLabel, '20/12/2026');
+
+  // catalogueEtag deduplication returns baseProducts on first call, then baseProductsUnchanged: true when ETag matches
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('catalogue.js')) {
+      return new Response('window.ANTIN_PRODUCTS=[{"productId":"1146","name":"Test","visible":true}];', {headers: {ETag: '"v1"'}});
+    }
+    return new Response('not found', {status: 404});
+  });
+  const bootFull = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: true}, token)).json();
+  assert.equal(bootFull.baseProducts.length, 1);
+  assert.equal(bootFull.baseProductsUnchanged, false);
+  assert.match(bootFull.catalogueEtag, /^[a-f0-9]{24}$/);
+
+  const bootDedupe = await (await sellerPost(env, '/seller/bootstrap', {includeCatalogue: true, catalogueEtag: bootFull.catalogueEtag}, token)).json();
+  assert.equal(bootDedupe.baseProducts, null);
+  assert.equal(bootDedupe.baseProductsUnchanged, true);
+  assert.equal(bootDedupe.catalogueEtag, bootFull.catalogueEtag);
 });
 
 test('POST /admin/prices stores private bdStocks for /seller/bootstrap without leaking publicly', async () => {

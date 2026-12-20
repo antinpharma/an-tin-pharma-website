@@ -92,17 +92,22 @@ export function readCatalogue(source){
 }
 
 const catalogueCache = new Map();
+const CATALOGUE_TTL_MS = 5 * 60000;
 
-async function fetchCatalogue(url){
+async function fetchCatalogue(url, {allowTtl = false, forceRefresh = false} = {}){
   // Retry only this read, before reserving a delivery. Never retry Zalo sends.
   const cached = catalogueCache.get(url);
+  if(allowTtl && !forceRefresh && cached?.products && Date.now() - cached.ts < CATALOGUE_TTL_MS){
+    return cached.products;
+  }
   for(let attempt=0;attempt<2;attempt++){
     let source;
     try{
-      const headers = cached?.etag ? {'If-None-Match': cached.etag} : {};
+      const headers = !forceRefresh && cached?.etag ? {'If-None-Match': cached.etag} : {};
       const res=await fetch(url,{headers,signal:AbortSignal.timeout(8000),redirect:'manual',cache:'no-store'});
       if(res.status===304 && cached?.products){
         await res.body?.cancel();
+        cached.ts = Date.now();
         return cached.products;
       }
       if(!res.ok){
@@ -113,7 +118,9 @@ async function fetchCatalogue(url){
       const etag = res.headers?.get?.('etag') || '';
       source=await res.text();
       const products = readCatalogue(source);
-      if(etag) catalogueCache.set(url, {etag, products, ts: Date.now()});
+      if(etag || allowTtl){
+        catalogueCache.set(url, {etag, products, ts: Date.now()});
+      }
       return products;
     }catch(err){
       if(err instanceof OrderError) throw err;
@@ -121,6 +128,7 @@ async function fetchCatalogue(url){
       break;
     }
   }
+  if(allowTtl && cached?.products) return cached.products;
   throw new OrderError('Chưa tải được danh mục để kiểm tra giá và tồn kho. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
 }
 

@@ -1021,10 +1021,25 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       }
     }
     let baseProducts = null;
+    let baseProductsUnchanged = false;
+    let catalogueEtag = null;
     let catalogueError = null;
     if (body?.includeCatalogue !== false && typeof fetchCatalogue === 'function' && env.CATALOGUE_URL) {
       try {
-        baseProducts = await fetchCatalogue(env.CATALOGUE_URL);
+        const fetched = await fetchCatalogue(env.CATALOGUE_URL, {
+          allowTtl: true,
+          forceRefresh: body?.refreshCatalogue === true,
+        });
+        if (Array.isArray(fetched)) {
+          catalogueEtag = (await sha256(JSON.stringify(fetched))).slice(0, 24);
+          const clientEtag = cleanLine(body?.catalogueEtag, 64);
+          if (clientEtag && clientEtag === catalogueEtag && body?.refreshCatalogue !== true) {
+            baseProductsUnchanged = true;
+            baseProducts = null;
+          } else {
+            baseProducts = fetched;
+          }
+        }
       } catch (err) {
         catalogueError = err?.message || 'Chưa tải được catalogue gốc.';
       }
@@ -1057,6 +1072,8 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       banners: Array.isArray(bannerRecord?.banners) ? bannerRecord.banners : [],
       bannersUpdatedAt: bannerRecord?.updatedAt || null,
       baseProducts,
+      baseProductsUnchanged,
+      catalogueEtag,
       catalogueError,
     });
   }

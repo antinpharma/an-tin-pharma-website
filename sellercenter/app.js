@@ -1,7 +1,7 @@
 import {
   stripAccents, parseCsv, parseXlsx, parseJsonTable,
   detectHeaderMapping, normalizeImportRows, exportProductsToCsv,
-} from './spreadsheet.js?v=20261220-perf-1';
+} from './spreadsheet.js?v=20261220-perf-2';
 
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
@@ -11,10 +11,10 @@ const CATEGORIES = Array.isArray(CFG.CATEGORIES) && CFG.CATEGORIES.length
   : ['Thuốc kê đơn', 'Thuốc không kê đơn', 'Thực phẩm chức năng', 'Dược mỹ phẩm', 'Thiết bị và vật tư y tế', 'Hàng tiêu dùng', 'Khác'];
 const TOKEN_KEY = 'antin-seller-token-v1';
 const BOOT_CACHE_KEY = 'antin-seller-boot-cache-v1';
+const CATALOGUE_CACHE_KEY = 'antin-seller-catalogue-cache-v1';
 const BOOT_CACHE_MAX_AGE = 30 * 60000;
 let productSearchTimer = null;
 let reportSearchTimer = null;
-let catalogueScriptPromise = null;
 
 const state = {
   token: '',
@@ -181,7 +181,6 @@ function saveBootCache() {
       ts: Date.now(),
       tokenPrefix: state.token.slice(0, 12),
       admin: state.admin,
-      baseProducts: state.baseProducts,
       sheetPrices: state.sheetPrices,
       bdStocks: state.bdStocks,
       bdStocksUpdatedAt: state.bdStocksUpdatedAt,
@@ -211,13 +210,13 @@ function restoreBootCache(token) {
   if (!token) return false;
   try {
     const raw = sessionStorage.getItem(BOOT_CACHE_KEY);
-    if (!raw) return false;
+    const cat = readCatalogueCache();
+    if (!raw || !cat?.products?.length) return false;
     const snap = JSON.parse(raw);
     if (!snap || snap.tokenPrefix !== token.slice(0, 12)) return false;
     if (!Number.isFinite(snap.ts) || Date.now() - snap.ts > BOOT_CACHE_MAX_AGE) return false;
-    if (!Array.isArray(snap.baseProducts) || !snap.baseProducts.length) return false;
     state.admin = snap.admin || null;
-    state.baseProducts = snap.baseProducts;
+    state.baseProducts = cat.products;
     state.sheetPrices = snap.sheetPrices || {};
     state.bdStocks = snap.bdStocks || {};
     state.bdStocksUpdatedAt = snap.bdStocksUpdatedAt || null;
@@ -249,40 +248,23 @@ function restoreBootCache(token) {
   }
 }
 
-function loadBaseCatalogueFromCdn({forceReload = false} = {}) {
-  if (!forceReload && Array.isArray(window.ANTIN_PRODUCTS) && window.ANTIN_PRODUCTS.length) {
-    return Promise.resolve(window.ANTIN_PRODUCTS);
-  }
-  if (!forceReload && catalogueScriptPromise) return catalogueScriptPromise;
-  const promise = new Promise(resolve => {
-    let settled = false;
-    const finish = products => {
-      if (settled) return;
-      settled = true;
-      resolve(Array.isArray(products) && products.length ? products : null);
-    };
-    const timer = setTimeout(() => finish(null), 5000);
-    const old = document.getElementById('scCatalogueScript');
-    if (old) old.remove();
-    const s = document.createElement('script');
-    s.id = 'scCatalogueScript';
-    s.async = true;
-    s.src = `${STOREFRONT_URL}/catalogue.js${forceReload ? `?t=${Date.now()}` : ''}`;
-    s.onload = () => {
-      clearTimeout(timer);
-      finish(window.ANTIN_PRODUCTS);
-    };
-    s.onerror = () => {
-      clearTimeout(timer);
-      finish(null);
-    };
-    document.head.appendChild(s);
-  });
-  catalogueScriptPromise = promise;
-  promise.finally(() => {
-    if (catalogueScriptPromise === promise) catalogueScriptPromise = null;
-  });
-  return promise;
+function readCatalogueCache() {
+  try {
+    const raw = localStorage.getItem(CATALOGUE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.etag === 'string' && parsed.etag && Array.isArray(parsed.products) && parsed.products.length) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeCatalogueCache(etag, products) {
+  if (!etag || !Array.isArray(products) || !products.length) return;
+  try {
+    localStorage.setItem(CATALOGUE_CACHE_KEY, JSON.stringify({etag, products, ts: Date.now()}));
+  } catch {}
 }
 
 function showLogin(errorMsg = '') {
@@ -492,18 +474,26 @@ function initClassificationSelectors() {
 async function loadBootstrap({silent = false, forceFreshCatalogue = false} = {}) {
   if (!silent) $('globalLoading').hidden = false;
   try {
-    // Load lightweight DO metadata (~35 KB) in parallel with edge-cached catalogue.js from CDN.
-    let [boot, cdnProducts] = await Promise.all([
-      apiPost('/seller/bootstrap', {includeCatalogue: false, includeStatus: true}),
-      loadBaseCatalogueFromCdn({forceReload: forceFreshCatalogue}),
-    ]);
-    if (!Array.isArray(cdnProducts) || !cdnProducts.length) {
-      boot = await apiPost('/seller/bootstrap', {includeCatalogue: true, includeStatus: true});
-    }
+    // Single Cloudflare Edge round-trip with catalogueEtag deduplication:
+    // avoids 10s+ Vietnam ISP timeouts to unproxied GitHub Pages and skips 500 KB re-transfer when unchanged.
+    const cachedCat = forceFreshCatalogue ? null : readCatalogueCache();
+    const boot = await apiPost('/seller/bootstrap', {
+      includeCatalogue: true,
+      includeStatus: true,
+      catalogueEtag: cachedCat?.etag || undefined,
+      refreshCatalogue: forceFreshCatalogue,
+    });
     state.admin = boot.admin;
-    state.baseProducts = Array.isArray(cdnProducts) && cdnProducts.length
-      ? cdnProducts
-      : (Array.isArray(boot.baseProducts) ? boot.baseProducts : []);
+    if (boot.baseProductsUnchanged && cachedCat?.products?.length) {
+      state.baseProducts = cachedCat.products;
+    } else if (Array.isArray(boot.baseProducts) && boot.baseProducts.length) {
+      state.baseProducts = boot.baseProducts;
+      if (boot.catalogueEtag) writeCatalogueCache(boot.catalogueEtag, boot.baseProducts);
+    } else if (cachedCat?.products?.length) {
+      state.baseProducts = cachedCat.products;
+    } else {
+      state.baseProducts = [];
+    }
     state.sheetPrices = boot.sheetPrices || {};
     state.bdStocks = boot.bdStocks || {};
     state.bdStocksUpdatedAt = boot.bdStocksUpdatedAt || null;
