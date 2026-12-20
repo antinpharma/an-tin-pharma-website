@@ -1223,8 +1223,8 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
   const stInfo = data.productId ? getStockInfo(data.productId) : {bd: 0};
   $('fSyncToSheet').checked = !isSheetProd && state.sheetSync?.autoSyncCustom !== false;
   $('fSyncToSheetLabel').innerHTML = isSheetProd
-    ? 'Ghi đè trực tiếp các thay đổi này ngược vào Google Drive <strong>Data sàn</strong> (tab <code>check</code>) &amp; <strong>Backup 1</strong> khi lưu'
-    : 'Tự động ghi đầy đủ sản phẩm tự thêm vào Google Drive <strong>Data sàn</strong> (tab <code>check</code>) &amp; <strong>Backup 1</strong> (Hoạt chất, Chỉ định, Ảnh) khi lưu';
+    ? 'Ghi đè trực tiếp các thay đổi này ngược vào Google Drive <strong>Data sàn</strong> (tab <code>TuThem_GhiDe</code>) &amp; <strong>Backup 1</strong> khi lưu'
+    : 'Tự động ghi đầy đủ sản phẩm tự thêm vào Google Drive <strong>Data sàn</strong> (tab <code>TuThem_GhiDe</code>) &amp; <strong>Backup 1</strong> (Hoạt chất, Chỉ định, Ảnh) khi lưu';
   $('fBdStockOverride').value = (webProd?.bdStockOverride !== null && webProd?.bdStockOverride !== undefined) ? String(webProd.bdStockOverride) : '';
   $('fBdStockOverride').placeholder = `Hiện tại trên Data sàn: ${stInfo.bd ?? 0}`;
 
@@ -1981,16 +1981,21 @@ function buildAppsScriptCode(secret) {
   const dataSanId = state.sheetSync?.dataSanSheetId || '1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU';
   const backupId = state.sheetSync?.backupSheetId || '1AlreWSLbHiXHGP9BqdMH1WC_wVyEbV3pRREXVuD3r9k';
   return `/**
- * An Tín Pharma — Seller Center -> Google Drive Data sàn & Backup 1 Realtime Sync
- * Dán vào: Google Sheet "Data sàn" -> Tiện ích mở rộng -> Apps Script -> Code.gs
- * Triển khai: Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone
+ * An Tín Pharma — Seller Center -> Google Drive "Data sàn" (tab TuThem_GhiDe) & "Data sàn backup 1" (tab Sheet1)
+ * Lưu ý: Tab "check" của Data sàn dùng =IMPORTRANGE từ Check Daily nên luôn ghi vào tab "TuThem_GhiDe" để không bao giờ gây #REF!.
  */
 const SYNC_SECRET = ${JSON.stringify(sec)};
 const DEFAULT_DATA_SAN_ID = ${JSON.stringify(dataSanId)};
 const DEFAULT_BACKUP_ID = ${JSON.stringify(backupId)};
+const MANUAL_TAB_NAME = 'TuThem_GhiDe';
+const MANUAL_HEADERS = [
+  'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category',
+  'retail_price_value', 'Tồn khả dụng', 'Hoạt chất', 'Chỉ định', 'link ảnh URL',
+  'Quy cách', 'Chế độ', 'Trạng thái', 'Cập nhật lúc'
+];
 
 function doGet() {
-  return jsonOut({ ok: true, service: 'antin-data-san-sync', ready: true });
+  return jsonOut({ ok: true, service: 'antin-data-san-sync', tab: MANUAL_TAB_NAME, ready: true });
 }
 
 function doPost(e) {
@@ -2004,15 +2009,16 @@ function doPost(e) {
     const backupId = body.backupSheetId || DEFAULT_BACKUP_ID;
 
     if (body.action === 'ping') {
-      const ds = SpreadsheetApp.openById(dataSanId).getSheetByName('check');
-      const bk = SpreadsheetApp.openById(backupId).getSheetByName('Sheet1');
-      if (!ds) return jsonOut({ ok: false, error: 'Không tìm thấy tab "check" trong Data sàn.' });
-      if (!bk) return jsonOut({ ok: false, error: 'Không tìm thấy tab "Sheet1" trong Data sàn backup 1.' });
+      const dsBook = SpreadsheetApp.openById(dataSanId);
+      const manualSheet = ensureManualTab(dsBook);
+      const bkSheet = SpreadsheetApp.openById(backupId).getSheetByName('Sheet1');
+      if (!bkSheet) return jsonOut({ ok: false, error: 'Không tìm thấy tab "Sheet1" trong Data sàn backup 1.' });
       return jsonOut({
         ok: true,
-        dataSanRows: findLastColARow(ds, 2),
-        backupRows: findLastColARow(bk, 1),
-        message: 'Kết nối Google Drive Data sàn & Backup 1 thành công!',
+        dataSanTab: MANUAL_TAB_NAME,
+        dataSanRows: findLastColARow(manualSheet, 1),
+        backupRows: findLastColARow(bkSheet, 1),
+        message: 'Kết nối Google Drive Data sàn (tab ' + MANUAL_TAB_NAME + ') & Backup 1 thành công!',
       });
     }
 
@@ -2022,32 +2028,42 @@ function doPost(e) {
       const lock = LockService.getScriptLock();
       lock.waitLock(20000);
       try {
-        const dsSheet = SpreadsheetApp.openById(dataSanId).getSheetByName('check');
+        const dsBook = SpreadsheetApp.openById(dataSanId);
+        const manualSheet = ensureManualTab(dsBook);
         const bkSheet = SpreadsheetApp.openById(backupId).getSheetByName('Sheet1');
-        if (!dsSheet || !bkSheet) {
-          return jsonOut({ ok: false, error: 'Không mở được tab check (Data sàn) hoặc Sheet1 (Backup 1).' });
-        }
-        const results = upsertAllItems(dsSheet, bkSheet, items);
+        if (!bkSheet) return jsonOut({ ok: false, error: 'Không mở được tab Sheet1 (Backup 1).' });
+        const results = upsertAllItems(manualSheet, bkSheet, items);
         SpreadsheetApp.flush();
-        return jsonOut({ ok: true, count: results.length, results });
+        return jsonOut({ ok: true, count: results.length, dataSanTab: MANUAL_TAB_NAME, results });
       } finally {
         lock.releaseLock();
       }
     }
-
     return jsonOut({ ok: false, error: 'Hành động không được hỗ trợ.' });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
   }
 }
 
-function upsertAllItems(dsSheet, bkSheet, items) {
-  let dsLast = findLastColARow(dsSheet, 2);
-  let bkLast = findLastColARow(bkSheet, 1);
+function ensureManualTab(book) {
+  let sheet = book.getSheetByName(MANUAL_TAB_NAME);
+  if (!sheet) sheet = book.insertSheet(MANUAL_TAB_NAME);
+  const firstRow = sheet.getRange(1, 1, 1, MANUAL_HEADERS.length).getValues()[0];
+  if (String(firstRow[0] || '').trim() !== 'product_id') {
+    sheet.getRange(1, 1, 1, MANUAL_HEADERS.length).setValues([MANUAL_HEADERS]);
+    sheet.getRange(1, 1, 1, MANUAL_HEADERS.length).setFontWeight('bold').setBackground('#fff1e6');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
 
-  const dsIndex = buildRowIndex(dsSheet, 3, dsLast);
+function upsertAllItems(manualSheet, bkSheet, items) {
+  let dsLast = findLastColARow(manualSheet, 1);
+  let bkLast = findLastColARow(bkSheet, 1);
+  const dsIndex = buildRowIndex(manualSheet, 2, dsLast);
   const bkIndex = buildRowIndex(bkSheet, 2, bkLast);
   const results = [];
+  const nowIso = new Date().toISOString();
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i] || {};
@@ -2058,63 +2074,35 @@ function upsertAllItems(dsSheet, bkSheet, items) {
     const overwrite = it.overwriteExisting !== false;
     const idCell = /^\\d+$/.test(id) ? Number(id) : id;
 
-    // 1. Upsert into Data sàn (tab "check", headers row 2, price in thousands!)
     let dsRowNum = dsIndex[key] || 0;
     let dsAction = 'updated';
-    if (!dsRowNum) {
-      dsLast += 1;
-      dsRowNum = dsLast;
-      dsIndex[key] = dsRowNum;
-      dsAction = 'appended';
-    }
-    const dsCur = dsAction === 'updated' ? dsSheet.getRange(dsRowNum, 1, 1, 10).getValues()[0] : ['', '', '', '', '', '', '', '', '', ''];
+    if (!dsRowNum) { dsLast += 1; dsRowNum = dsLast; dsIndex[key] = dsRowNum; dsAction = 'appended'; }
+    const dsCur = dsAction === 'updated' ? manualSheet.getRange(dsRowNum, 1, 1, 14).getValues()[0] : ['', '', '', '', '', '', '', '', '', '', '', '', '', ''];
     const dsNext = [
-      idCell,
-      region,
-      pickCell(dsCur[2], it.name, overwrite),
-      pickCell(dsCur[3], it.brand, overwrite),
-      pickCell(dsCur[4], it.category, overwrite),
-      pickNumCell(dsCur[5], it.priceThousands, overwrite),
-      pickStockCell(dsCur[6], it.bdStock, overwrite),
-      pickCell(dsCur[7], it.active, overwrite),
-      pickCell(dsCur[8], it.indication, overwrite),
-      pickCell(dsCur[9], it.imageUrl, overwrite),
+      idCell, region, pickCell(dsCur[2], it.name, overwrite), pickCell(dsCur[3], it.brand, overwrite),
+      pickCell(dsCur[4], it.category, overwrite), pickNumCell(dsCur[5], it.priceThousands, overwrite),
+      pickStockCell(dsCur[6], it.bdStock, overwrite), pickCell(dsCur[7], it.active, overwrite),
+      pickCell(dsCur[8], it.indication, overwrite), pickCell(dsCur[9], it.imageUrl, overwrite),
+      pickCell(dsCur[10], it.spec, overwrite), pickCell(dsCur[11], it.modeLabel || 'Tự thêm', true),
+      pickCell(dsCur[12], it.availability || 'in_stock', true), nowIso,
     ];
-    dsSheet.getRange(dsRowNum, 1, 1, 10).setValues([dsNext]);
-    if (typeof dsNext[5] === 'number') dsSheet.getRange(dsRowNum, 6).setNumberFormat('#,##0.000');
+    manualSheet.getRange(dsRowNum, 1, 1, 14).setValues([dsNext]);
+    if (typeof dsNext[5] === 'number') manualSheet.getRange(dsRowNum, 6).setNumberFormat('#,##0.000');
 
-    // 2. Upsert into Data sàn backup 1 (tab "Sheet1", headers row 1, price in whole VND!)
     let bkRowNum = bkIndex[key] || 0;
     let bkAction = 'updated';
-    if (!bkRowNum) {
-      bkLast += 1;
-      bkRowNum = bkLast;
-      bkIndex[key] = bkRowNum;
-      bkAction = 'appended';
-    }
+    if (!bkRowNum) { bkLast += 1; bkRowNum = bkLast; bkIndex[key] = bkRowNum; bkAction = 'appended'; }
     const bkCur = bkAction === 'updated' ? bkSheet.getRange(bkRowNum, 1, 1, 10).getValues()[0] : ['', '', '', '', '', '', '', '', '', ''];
     const bkNext = [
-      idCell,
-      region,
-      pickCell(bkCur[2], it.name, overwrite),
-      pickCell(bkCur[3], it.brand, overwrite),
-      pickCell(bkCur[4], it.category, overwrite),
-      pickNumCell(bkCur[5], it.priceVnd, overwrite),
-      pickStockCell(bkCur[6], it.bdStock, overwrite),
-      pickCell(bkCur[7], it.active, overwrite),
-      pickCell(bkCur[8], it.indication, overwrite),
-      pickCell(bkCur[9], it.imageUrl, overwrite),
+      idCell, region, pickCell(bkCur[2], it.name, overwrite), pickCell(bkCur[3], it.brand, overwrite),
+      pickCell(bkCur[4], it.category, overwrite), pickNumCell(bkCur[5], it.priceVnd, overwrite),
+      pickStockCell(bkCur[6], it.bdStock, overwrite), pickCell(bkCur[7], it.active, overwrite),
+      pickCell(bkCur[8], it.indication, overwrite), pickCell(bkCur[9], it.imageUrl, overwrite),
     ];
     bkSheet.getRange(bkRowNum, 1, 1, 10).setValues([bkNext]);
     if (typeof bkNext[5] === 'number') bkSheet.getRange(bkRowNum, 6).setNumberFormat('#,##0');
 
-    results.push({
-      productId: id,
-      dataSanAction: dsAction,
-      dataSanRow: dsRowNum,
-      backupAction: bkAction,
-      backupRow: bkRowNum,
-    });
+    results.push({ productId: id, dataSanTab: MANUAL_TAB_NAME, dataSanAction: dsAction, dataSanRow: dsRowNum, backupAction: bkAction, backupRow: bkRowNum });
   }
   return results;
 }
@@ -2124,13 +2112,10 @@ function findLastColARow(sheet, headerRow) {
   if (maxRow <= headerRow) return headerRow;
   const colA = sheet.getRange(1, 1, maxRow, 1).getValues();
   for (let r = maxRow - 1; r >= headerRow; r--) {
-    if (String(colA[r][0] === null || colA[r][0] === undefined ? '' : colA[r][0]).trim() !== '') {
-      return r + 1;
-    }
+    if (String(colA[r][0] === null || colA[r][0] === undefined ? '' : colA[r][0]).trim() !== '') return r + 1;
   }
   return headerRow;
 }
-
 function buildRowIndex(sheet, startRow, lastRow) {
   const map = {};
   if (lastRow < startRow) return map;
@@ -2142,35 +2127,26 @@ function buildRowIndex(sheet, startRow, lastRow) {
   }
   return map;
 }
-
 function pickCell(cur, next, overwrite) {
   const n = next === null || next === undefined ? '' : String(next).trim();
   const c = cur === null || cur === undefined ? '' : String(cur).trim();
   if (n !== '') return overwrite || c === '' ? n : cur;
   return cur;
 }
-
 function pickNumCell(cur, next, overwrite) {
-  if (typeof next === 'number' && isFinite(next) && next > 0) {
-    return overwrite || cur === '' || cur === null || cur === undefined ? next : cur;
-  }
+  if (typeof next === 'number' && isFinite(next) && next > 0) return overwrite || cur === '' || cur === null || cur === undefined ? next : cur;
   return cur;
 }
-
 function pickStockCell(cur, next, overwrite) {
-  if (typeof next === 'number' && isFinite(next) && next >= 0) {
-    return overwrite || cur === '' || cur === null || cur === undefined ? Math.round(next) : cur;
-  }
+  if (typeof next === 'number' && isFinite(next) && next >= 0) return overwrite || cur === '' || cur === null || cur === undefined ? Math.round(next) : cur;
   return cur === '' || cur === null || cur === undefined ? 0 : cur;
 }
-
 function safeEqual(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-
 function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }

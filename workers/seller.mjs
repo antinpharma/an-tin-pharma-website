@@ -258,6 +258,7 @@ export function buildSheetSyncPayloadItem(productId, {
     active,
     indication,
     imageUrl,
+    modeLabel: item?.mode === 'custom' ? 'Tự thêm' : 'Ghi đè',
     overwriteExisting: Boolean(overwriteExisting),
   };
 }
@@ -797,6 +798,7 @@ async function syncProductsToDriveSheet({
             status: 'synced',
             syncedAt: now,
             updatedAt: now,
+            dataSanTab: cleanLine(receipt.dataSanTab || 'TuThem_GhiDe', 40),
             dataSanAction: cleanLine(receipt.dataSanAction || 'updated', 24),
             dataSanRow: Number.isInteger(receipt.dataSanRow) ? receipt.dataSanRow : null,
             backupAction: cleanLine(receipt.backupAction || 'updated', 24),

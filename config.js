@@ -10,6 +10,7 @@ window.ANTIN_CONFIG = {
   // Đọc nguồn bằng tài khoản được cấp quyền rồi cập nhật giá vào catalogue.js.
   PRICE_SHEET_URL: "",
   PRICE_SHEET_NAME: "check",
+  MANUAL_SHEET_NAME: "TuThem_GhiDe",
   PRICE_REGION: "MIENNAM",
   PRICE_MULTIPLIER: 1000,
   // Giá bán do chủ website xác nhận ngày 30/09/2026, đơn vị đồng.

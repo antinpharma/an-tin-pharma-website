@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { updatePrices, updateCatalogue, updateAvailability, applyAvailabilityCheck, applyCombinedStockRule, readMisaStocks, readProductDetails, updateProductDetails, validatePriceScale, renderUpdate, readWindow, syncPrices, validateAssets } from './sync-prices.mjs';
+import { updatePrices, updateCatalogue, updateAvailability, applyAvailabilityCheck, applyCombinedStockRule, mergeManualDataSanRows, readMisaStocks, readProductDetails, updateProductDetails, validatePriceScale, renderUpdate, readWindow, syncPrices, validateAssets } from './sync-prices.mjs';
 import { syncImages, imageSources } from './sync-images.mjs';
 import sharp from 'sharp';
 
@@ -478,4 +478,25 @@ test('syncImages allows Seller Center media host URLs and still rejects arbitrar
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('mergeManualDataSanRows merges TuThem_GhiDe additions and overrides into Data san without touching check IMPORTRANGE', () => {
+  const dsValues = [
+    ['Update: 11h 20/12'],
+    ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng'],
+    [1146, 'MIENNAM', 'Klenzit Old', 'Glenmark', 'Thuốc kê đơn', 113, 0],
+  ];
+  const manualValues = [
+    ['product_id', 'sales_region_code', 'product_name', 'brand', 'product_category', 'retail_price_value', 'Tồn khả dụng', 'Hoạt chất', 'Chỉ định', 'link ảnh URL', 'Quy cách', 'Chế độ', 'Trạng thái', 'Cập nhật lúc'],
+    [2001870, 'MIENNAM', 'Ameflu Day Time OPV (H/120v)', 'OPV', 'Thuốc kê đơn', 104.8, 12, 'Paracetamol', 'Cảm cúm', '', 'Hộp', 'Tự thêm', 'in_stock', '2026-12-20T02:00:00Z'],
+    [1146, 'MIENNAM', 'Klenzit-C Override', 'Glenmark', 'Thuốc kê đơn', 125.5, 20, '', '', '', 'Tuýp 15g', 'Ghi đè', 'in_stock', '2026-12-20T02:00:00Z'],
+  ];
+  const { values, manualExtras, manualIds } = mergeManualDataSanRows(dsValues, manualValues);
+  assert.equal(values.length, 4);
+  assert.equal(values[2][2], 'Klenzit-C Override');
+  assert.equal(values[2][5], 125.5);
+  assert.equal(values[3][0], '2001870');
+  assert.equal(values[3][5], 104.8);
+  assert.equal(manualExtras.get('2001870').spec, 'Hộp');
+  assert.equal(manualIds.has('2001870'), true);
 });
