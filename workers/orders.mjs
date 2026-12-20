@@ -6,7 +6,7 @@ export {CustomerAccounts};
 const MAX_BODY = 16000;
 const MAX_PRICE_BODY = 256000;
 const MAX_SELLER_BODY = 600000;
-const SELLER_PATHS = ['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders'];
+const SELLER_PATHS = ['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders'];
 const DAY = 86400000;
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
@@ -24,7 +24,7 @@ export function validatePriceMap(body){
   if(!entries.length || entries.length>5000) throw new OrderError('Số lượng sản phẩm trong bảng giá không hợp lệ.');
   const sorted={};
   for(const [id,value] of entries.sort(([a],[b])=>a.localeCompare(b))){
-    if(!/^\d+$/.test(id)) throw new OrderError(`Mã sản phẩm không hợp lệ: ${singleLine(id).slice(0,40)}`);
+    if(!/^(?:\d+|AT[A-Za-z0-9_-]{1,38})$/.test(id)) throw new OrderError(`Mã sản phẩm không hợp lệ: ${singleLine(id).slice(0,40)}`);
     if(typeof value!=='string' || !validPriceText(value)) throw new OrderError(`Giá không hợp lệ cho mã ${id}.`);
     sorted[id]=value;
   }

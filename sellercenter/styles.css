@@ -694,6 +694,56 @@ textarea{resize:vertical;line-height:1.5}
 .toast.err{background:#a62626}
 @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 
+/* DRIVE DATA SAN SYNC & MANUAL OVERRIDE CONTROLS */
+.pending-sync-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+  padding:13px 16px;border-radius:12px;margin-bottom:14px;
+  background:linear-gradient(135deg,#fff6ec,#fef3e2);border:1px solid #f4c69a;
+}
+.pending-sync-text{display:flex;flex-direction:column;gap:2px}
+.pending-sync-text strong{font-size:13.5px;color:#8a350b}
+.pending-sync-text span{font-size:12.5px;color:#7a4b2b}
+.control-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.control-mode-card{
+  display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:11px;
+  border:1.5px solid var(--line);background:#fff;cursor:pointer;transition:.15s;
+}
+.control-mode-card:hover{border-color:#e8aa82;background:#fffaf5}
+.control-mode-card:has(input:checked){border-color:var(--brand);background:#fff5ed;box-shadow:0 0 0 3px rgba(234,90,42,.1)}
+.control-mode-card input{margin-top:3px;accent-color:var(--brand);flex-shrink:0}
+.control-mode-card strong{display:block;font-size:13.5px;color:var(--text)}
+.control-mode-card small{display:block;font-size:12px;color:var(--muted);line-height:1.4;margin-top:2px}
+.warehouse-override-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.drive-sync-box{
+  padding:14px 16px;border-radius:12px;background:#f4f9f6;border:1px solid #c3e2d2;
+  display:flex;flex-direction:column;gap:8px;
+}
+.drive-sync-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.drive-sync-head strong{font-size:13.5px;color:#0e523a;margin-right:8px}
+.drive-sync-links{display:flex;gap:12px;font-size:12.5px;font-weight:650}
+.drive-sync-links a{color:#0f6b4a;text-decoration:none}
+.drive-sync-links a:hover{text-decoration:underline}
+.drive-sync-extra{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:12px;align-items:end;margin-top:4px}
+.sheet-sync-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:99px;
+  font-size:11.5px;font-weight:700;background:#e6f4ee;color:#0e6245;border:1px solid #b5e0cc;
+}
+.sheet-sync-chip.is-pending{background:#fff4e2;color:#a05207;border-color:#f2cfa0;cursor:pointer}
+.sheet-sync-chip.is-error{background:#fdecec;color:#b42323;border-color:#f3bcbc;cursor:pointer}
+.btn-edit-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;
+  font-size:12.5px;font-weight:650;border:1px solid var(--brand-border);background:#fff7f2;color:var(--brand);
+  cursor:pointer;white-space:nowrap;transition:.15s;
+}
+.btn-edit-pill:hover{background:var(--brand);color:#fff;border-color:var(--brand)}
+.settings-full-card{margin-bottom:16px}
+.apps-script-guide{
+  margin-top:6px;padding:12px 14px;border-radius:10px;background:#faf7f3;border:1px solid var(--line);font-size:13px;
+}
+.apps-script-guide summary{cursor:pointer;font-weight:700;color:var(--text)}
+.apps-script-guide ol{margin:10px 0 2px;padding-left:20px;display:flex;flex-direction:column;gap:6px;line-height:1.5;color:#4a3f38}
+.apps-script-guide a{color:var(--brand);font-weight:650}
+
 /* RESPONSIVE */
 @media(max-width:1280px){
   .kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -716,7 +766,7 @@ textarea{resize:vertical;line-height:1.5}
   .user-name,.live-pill{display:none}
   .workspace{padding:14px 12px 84px}
   .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .quick-actions-grid,.form-grid-2,.status-radio-grid,.image-editor-box,.mapping-grid,.dual-input{grid-template-columns:1fr}
+  .quick-actions-grid,.form-grid-2,.status-radio-grid,.image-editor-box,.mapping-grid,.dual-input,.control-mode-grid,.warehouse-override-grid,.drive-sync-extra{grid-template-columns:1fr}
   .span-2{grid-column:span 1}
   .filter-row{grid-template-columns:1fr}
   .filter-row .search-box{grid-column:span 1}

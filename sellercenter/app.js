@@ -74,6 +74,9 @@ const state = {
   banners: [],
   bannersUpdatedAt: null,
   bannersDirty: false,
+  // Direct Google Drive Data sàn Sync
+  sheetSync: null,
+  sheetWebhookSecret: '',
 };
 
 const $ = id => document.getElementById(id);
@@ -202,6 +205,10 @@ function rebuildProducts() {
       visible: over?.visible !== undefined ? over.visible !== false : base.visible !== false,
       availability: (over && (over.mode === 'custom' || over.stockMode === 'manual') && over.availability)
         ? over.availability : (base.availability || 'unknown'),
+      warehouses: over?.warehouses || null,
+      baseWarehouses: base.warehouses || null,
+      bdStockOverride: over?.bdStockOverride ?? null,
+      sheetSync: over?.sheetSync || null,
       group: over?.group || '',
       departments: Array.isArray(over?.departments) ? over.departments : [],
       regNumber: over?.regNumber || '',
@@ -242,6 +249,10 @@ function rebuildProducts() {
       imageRetina: over.imageRetina || '',
       visible: over.visible !== false,
       availability: over.availability || 'in_stock',
+      warehouses: over.warehouses || null,
+      baseWarehouses: null,
+      bdStockOverride: over.bdStockOverride ?? null,
+      sheetSync: over.sheetSync || null,
       group: over.group || '',
       departments: Array.isArray(over.departments) ? over.departments : [],
       regNumber: over.regNumber || '',
@@ -335,6 +346,7 @@ async function loadBootstrap({silent = false} = {}) {
     state.bdStocks = boot.bdStocks || {};
     state.bdStocksUpdatedAt = boot.bdStocksUpdatedAt || null;
     state.minTotalStock = Number.isInteger(boot.minTotalStock) && boot.minTotalStock > 0 ? boot.minTotalStock : 10;
+    state.sheetSync = boot.sheetSync || null;
     state.overrides = boot.overrides || {};
     state.drafts = boot.drafts || [];
     state.poolCount = boot.poolCount || 0;
@@ -629,6 +641,7 @@ function renderSyncRows() {
     <div class="sync-row"><span>Kho MISA AMIS</span><strong>${state.misaLoaded ? `${state.misaItems.length.toLocaleString('vi-VN')} mã · ${esc(state.misaUpdatedAt || 'Đã tải')}` : 'Đang tải…'}</strong></div>
     <div class="sync-row"><span>Tồn Thuocsi Miền Nam (BD)</span><strong>${Object.keys(state.bdStocks).length ? `${Object.keys(state.bdStocks).length} mã · ${esc(formatDateTime(state.bdStocksUpdatedAt))}` : 'Chưa đồng bộ'}</strong></div>
     <div class="sync-row"><span>Quy tắc 2 kho</span><strong>Kho Đà Nẵng = MISA − BD · Tổng &lt; ${state.minTotalStock} ⇒ Hết hàng</strong></div>
+    <div class="sync-row"><span>Ghi tự động vào Drive Data sàn</span><strong>${state.sheetSync?.configured ? '● Đã kết nối realtime' : '○ Chưa nối Apps Script (vào Cài đặt)'}</strong></div>
   `;
 }
 
@@ -645,6 +658,25 @@ function sourceBadge(p) {
   if (p.source === 'custom') return '<span class="pill pill-blue">Tự thêm</span>';
   if (p.source === 'override') return '<span class="pill pill-brand">Ghi đè</span>';
   return '<span class="pill pill-slate">Theo Sheet</span>';
+}
+
+function sheetSyncBadge(p) {
+  const st = p.sheetSync;
+  if (p.source === 'custom') {
+    if (st?.status === 'synced') {
+      const tip = `Đã đồng bộ Google Drive Data sàn${st.dataSanRow ? ` (dòng #${st.dataSanRow})` : ''}${st.backupRow ? ` & Backup 1 (#${st.backupRow})` : ''} lúc ${formatDateTime(st.syncedAt)}`;
+      return `<span class="sheet-sync-chip" title="${esc(tip)}">☁ Đã lên Data sàn</span>`;
+    }
+    if (st?.status === 'error') {
+      return `<button type="button" class="sheet-sync-chip is-error" data-push-sheet-id="${esc(p.productId)}" title="${esc(st.error || 'Lỗi ghi Data sàn — bấm thử lại')}">⚠ Thử lại Data sàn</button>`;
+    }
+    return `<button type="button" class="sheet-sync-chip is-pending" data-push-sheet-id="${esc(p.productId)}" title="Bấm để ghi đầy đủ sản phẩm này vào Google Drive Data sàn">⏳ Chờ lên Data sàn</button>`;
+  }
+  if (st?.status === 'synced') {
+    const tip = `Đã ghi đè lên Data sàn${st.dataSanRow ? ` (dòng #${st.dataSanRow})` : ''} lúc ${formatDateTime(st.syncedAt)}`;
+    return `<span class="sheet-sync-chip" title="${esc(tip)}">☁ Đã ghi Data sàn</span>`;
+  }
+  return '';
 }
 
 function statusBadge(p) {
@@ -707,6 +739,18 @@ function renderProductList() {
   $('filterCategory').disabled = isMisaTab;
   $('filterSource').disabled = isMisaTab;
 
+  const pendingCustom = state.products.filter(p => p.source === 'custom' && p.sheetSync?.status !== 'synced');
+  const pendingBanner = $('pendingSheetSyncBanner');
+  if (pendingBanner) {
+    pendingBanner.hidden = isMisaTab || pendingCustom.length === 0;
+    if (!pendingBanner.hidden) {
+      $('pendingSheetSyncTitle').textContent = `Có ${pendingCustom.length} sản phẩm tự thêm tay chưa đồng bộ vào Google Drive Data sàn`;
+      $('pendingSheetSyncDesc').textContent = state.sheetSync?.configured
+        ? 'Bấm nút bên phải để ghi đầy đủ cột A–J vào Google Sheet Data sàn và Backup 1.'
+        : 'Hãy cấu hình URL Apps Script (1 phút) trong Cài đặt & Đồng bộ để tự động ghi vào Data sàn mỗi lần thêm sản phẩm.';
+    }
+  }
+
   if (isMisaTab) {
     renderMisaTable(misaSearchMatched);
     return;
@@ -764,6 +808,7 @@ function renderProductList() {
               <div class="prod-meta">
                 <button type="button" class="id-chip" data-copy-id="${esc(p.productId)}" title="Bấm để sao chép ID">ID: ${esc(p.productId)}</button>
                 ${sourceBadge(p)}
+                ${sheetSyncBadge(p)}
                 ${p.brand ? `<span>${esc(p.brand)}</span>` : ''}
                 ${p.spec ? `<span>· ${esc(p.spec)}</span>` : ''}
               </div>
@@ -785,7 +830,8 @@ function renderProductList() {
         </td>
         <td class="col-actions">
           <div class="row-actions">
-            <button type="button" class="icon-action" data-edit-id="${esc(p.productId)}" title="Chỉnh sửa chi tiết">✎</button>
+            <button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}" title="Chỉnh sửa tay hoặc ghi đè tùy ý tất cả thông tin sản phẩm">✎ Chỉnh / Ghi đè</button>
+            <button type="button" class="icon-action" data-push-sheet-id="${esc(p.productId)}" title="Ghi / Ghi đè đầy đủ sản phẩm này vào Google Drive Data sàn">☁</button>
             ${p.source !== 'sheet'
               ? `<button type="button" class="icon-action danger" data-reset-id="${esc(p.productId)}" title="${resetTitle}">${p.source === 'custom' ? '🗑' : '↺'}</button>`
               : ''}
@@ -899,9 +945,9 @@ function renderMisaTable(baseMisa) {
         ? `${statusBadge(onWeb)}<div class="misa-submeta">Web: <strong>${esc(onWeb.resolvedPrice)}</strong></div>`
         : '<span class="pill pill-slate">Chưa đăng bán</span>';
       const actionHtml = !onWeb
-        ? `<button type="button" class="btn btn-primary btn-sm" data-misa-publish="${esc(code)}">+ Đăng lên web</button>`
+        ? `<button type="button" class="btn btn-primary btn-sm" data-misa-publish="${esc(code)}">+ Đăng web &amp; Data sàn</button>`
         : `${onWeb.sellState !== 'in_stock' && getStockInfo(code).inStockByRule ? `<button type="button" class="btn btn-primary btn-sm" data-misa-reopen="${esc(code)}">Mở bán</button>` : ''}
-           <button type="button" class="btn btn-outline btn-sm" data-edit-id="${esc(code)}">Sửa web</button>`;
+           <button type="button" class="btn-edit-pill" data-edit-id="${esc(code)}">✎ Chỉnh / Ghi đè</button>`;
       return `<tr>
         <td class="col-check"><input type="checkbox" data-misa-check="${esc(code)}" ${checked ? 'checked' : ''} aria-label="Chọn ${esc(item.name)}"></td>
         <td class="col-stt">${start + idx + 1}</td>
@@ -1075,6 +1121,37 @@ function updatePricePreview() {
   $('pricePreview').textContent = parsePricePreview($('fPrice').value);
 }
 
+function updateEditorSaveLabel() {
+  const syncChecked = $('fSyncToSheet')?.checked;
+  const isSheet = $('editMode').value === 'override';
+  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
+  if (syncChecked) {
+    $('editorSaveBtn').textContent = isSheet ? '☁ Lưu & Ghi đè lên Data sàn' : '☁ Lưu & Ghi vào Data sàn';
+  } else if (isSheet) {
+    $('editorSaveBtn').textContent = ctrlMode === 'auto' ? '✓ Lưu (Tự động theo Sheet)' : '✓ Lưu ghi đè (trên web)';
+  } else {
+    $('editorSaveBtn').textContent = '✓ Lưu & Đăng bán';
+  }
+}
+
+function applyControlModeUi() {
+  const isSheet = $('editMode').value === 'override';
+  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
+  $('syncControlBox').hidden = !isSheet || ctrlMode !== 'manual';
+  if (isSheet && ctrlMode === 'auto') {
+    $('fManualPrice').checked = false;
+    $('fManualStock').checked = false;
+    $('fWhDn').value = 'auto';
+    $('fWhBd').value = 'auto';
+  } else if (isSheet && ctrlMode === 'manual') {
+    if (!$('fManualPrice').checked && !$('fManualStock').checked) {
+      $('fManualPrice').checked = true;
+      $('fManualStock').checked = true;
+    }
+  }
+  updateEditorSaveLabel();
+}
+
 function openProductEditor(product = null, {fromPool = false, draft = null} = {}) {
   $('editorError').hidden = true;
   $('imageUploadStatus').textContent = '';
@@ -1103,7 +1180,7 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
   // Status
   let sellState = 'in_stock';
   if (fromPool) {
-    sellState = 'in_stock';
+    sellState = data.availability === 'out_of_stock' ? 'out_of_stock' : 'in_stock';
   } else if (webProd) {
     sellState = webProd.sellState;
   } else if (draft) {
@@ -1120,16 +1197,50 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
   $('fPrice').value = isContact ? '' : String(rawPrice).replace(/[.đ\s]/g, '');
   updatePricePreview();
 
-  // Sheet sync controls
+  // Sheet sync & manual override controls (available for ALL products)
   const isSheetProd = Boolean(webProd?.inSheet);
-  $('syncControlBox').hidden = !isSheetProd;
+  $('controlModeAutoCard').hidden = !isSheetProd;
+  const startManual = !isSheetProd || webProd.source === 'override' || fromPool;
+  document.querySelectorAll('input[name="editControlMode"]').forEach(r => {
+    r.checked = r.value === (startManual ? 'manual' : 'auto');
+  });
+  $('syncControlBox').hidden = !isSheetProd || !startManual;
   if (isSheetProd) {
-    $('fManualPrice').checked = webProd.priceMode === 'manual' || fromPool;
-    $('fManualStock').checked = webProd.stockMode === 'manual' || fromPool;
+    $('fManualPrice').checked = webProd.priceMode === 'manual' || fromPool || startManual;
+    $('fManualStock').checked = webProd.stockMode === 'manual' || fromPool || startManual;
     $('sheetPriceCompare').hidden = false;
     $('sheetPriceCompare').textContent = `Giá tự động từ Google Sheet (Data sàn): ${webProd.sheetPrice || 'Liên hệ'}`;
   } else {
     $('sheetPriceCompare').hidden = true;
+  }
+
+  // 2-warehouse manual override selectors
+  const wh = webProd?.warehouses || data.warehouses || {};
+  $('fWhDn').value = wh?.dn === 'in_stock' || wh?.dn === 'out_of_stock' ? wh.dn : 'auto';
+  $('fWhBd').value = wh?.bd === 'in_stock' || wh?.bd === 'out_of_stock' ? wh.bd : 'auto';
+
+  // Drive Data san sync controls
+  const stInfo = data.productId ? getStockInfo(data.productId) : {bd: 0};
+  $('fSyncToSheet').checked = !isSheetProd && state.sheetSync?.autoSyncCustom !== false;
+  $('fSyncToSheetLabel').innerHTML = isSheetProd
+    ? 'Ghi đè trực tiếp các thay đổi này ngược vào Google Drive <strong>Data sàn</strong> (tab <code>check</code>) &amp; <strong>Backup 1</strong> khi lưu'
+    : 'Tự động ghi đầy đủ sản phẩm tự thêm vào Google Drive <strong>Data sàn</strong> (tab <code>check</code>) &amp; <strong>Backup 1</strong> (Hoạt chất, Chỉ định, Ảnh) khi lưu';
+  $('fBdStockOverride').value = (webProd?.bdStockOverride !== null && webProd?.bdStockOverride !== undefined) ? String(webProd.bdStockOverride) : '';
+  $('fBdStockOverride').placeholder = `Hiện tại trên Data sàn: ${stInfo.bd ?? 0}`;
+
+  const syncChip = $('editorSheetSyncStatus');
+  const ss = webProd?.sheetSync;
+  syncChip.className = 'sheet-sync-chip';
+  if (ss?.status === 'synced') {
+    syncChip.textContent = `☁ Đã ghi Data sàn${ss.dataSanRow ? ` (#${ss.dataSanRow})` : ''} · ${formatDateTime(ss.syncedAt)}`;
+  } else if (ss?.status === 'error') {
+    syncChip.classList.add('is-error');
+    syncChip.textContent = `⚠ Lỗi ghi Data sàn: ${ss.error || 'Thử lại'}`;
+  } else if (!isSheetProd) {
+    syncChip.classList.add('is-pending');
+    syncChip.textContent = state.sheetSync?.configured ? 'Tự động ghi vào Data sàn khi lưu' : 'Sẽ đồng bộ sau khi nối Apps Script';
+  } else {
+    syncChip.textContent = 'Đang có trên Data sàn (tích ô dưới để ghi đè vào Drive)';
   }
 
   $('fNote').value = data.note || '';
@@ -1145,24 +1256,23 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
 
   // Headings & reset button
   if (webProd) {
-    $('editorHeading').textContent = `Thông tin cơ bản — #${webProd.productId}`;
+    $('editorHeading').textContent = `Chỉnh sửa / Ghi đè — #${webProd.productId}`;
     $('editorSubheading').textContent = webProd.inSheet
-      ? 'Sản phẩm có trong Google Sheet. Thay đổi tại đây sẽ ưu tiên hiển thị trên antinpharma.vn.'
-      : 'Sản phẩm tự thêm qua Seller Center.';
+      ? 'Bạn có thể tự chỉnh tay hoặc ghi đè tùy ý mọi thông tin trên web, và tùy chọn ghi ngược lên Google Drive Data sàn.'
+      : 'Sản phẩm tự thêm qua Seller Center — tự động cập nhật đầy đủ vào Google Drive Data sàn khi lưu.';
     $('editorResetBtn').hidden = webProd.source === 'sheet';
     $('editorResetBtn').textContent = webProd.inSheet ? '↺ Khôi phục theo Sheet' : '🗑 Xóa sản phẩm';
-    $('editorSaveBtn').textContent = '✓ Lưu thay đổi';
   } else {
     $('editorHeading').textContent = fromPool ? 'Đăng bán sản phẩm từ kho có sẵn' : 'Thêm sản phẩm mới';
     $('editorSubheading').textContent = fromPool
-      ? 'Đã tự điền thông tin từ sản phẩm có sẵn. Hãy kiểm tra giá bán rồi bấm Lưu & Đăng bán.'
-      : 'Điền thông tin thuốc/sản phẩm hoặc bấm "Chọn sản phẩm có sẵn" để lấy sẵn dữ liệu.';
+      ? 'Đã tự điền thông tin từ sản phẩm có sẵn. Kiểm tra lại rồi bấm Lưu để đăng lên web & cập nhật vào Data sàn.'
+      : 'Điền thông tin sản phẩm mới — tự động đăng lên web và ghi đầy đủ vào Google Drive Data sàn.';
     $('editorResetBtn').hidden = true;
-    $('editorSaveBtn').textContent = '✓ Lưu & Đăng bán';
   }
+  updateEditorSaveLabel();
 
   setView('editor', {
-    customCrumb: ['Trang chủ', 'Sản phẩm', webProd ? `Chỉnh sửa #${webProd.productId}` : 'Thêm sản phẩm'],
+    customCrumb: ['Trang chủ', 'Sản phẩm', webProd ? `Chỉnh / Ghi đè #${webProd.productId}` : 'Thêm sản phẩm'],
   });
   if (fromPool) {
     setTimeout(() => { $('fPrice').focus(); $('fPrice').select(); }, 80);
@@ -1172,14 +1282,20 @@ function openProductEditor(product = null, {fromPool = false, draft = null} = {}
 function collectEditorPayload() {
   const productId = $('fProductId').value.trim();
   const mode = $('editMode').value === 'override' ? 'override' : 'custom';
+  const ctrlMode = document.querySelector('input[name="editControlMode"]:checked')?.value || 'manual';
   const sellState = document.querySelector('input[name="sellState"]:checked')?.value || 'in_stock';
   const visible = sellState !== 'hidden';
   const availability = sellState === 'hidden' ? 'out_of_stock' : sellState;
   const isContact = $('fContactPrice').checked;
   const priceRaw = isContact ? 'Liên hệ' : $('fPrice').value.trim();
   const isSheetProd = mode === 'override';
-  const priceMode = isSheetProd ? ($('fManualPrice').checked ? 'manual' : 'auto') : 'manual';
-  const stockMode = isSheetProd ? ($('fManualStock').checked ? 'manual' : 'auto') : 'manual';
+  const priceMode = isSheetProd ? (ctrlMode === 'manual' && $('fManualPrice').checked ? 'manual' : 'auto') : 'manual';
+  const stockMode = isSheetProd ? (ctrlMode === 'manual' && $('fManualStock').checked ? 'manual' : 'auto') : 'manual';
+  const whDn = $('fWhDn').value || 'auto';
+  const whBd = $('fWhBd').value || 'auto';
+  const warehouses = (whDn === 'auto' && whBd === 'auto') ? null : {dn: whDn, bd: whBd};
+  const bdRaw = $('fBdStockOverride').value.trim();
+  const bdStockOverride = bdRaw === '' ? null : Number(bdRaw);
   const departments = [...document.querySelectorAll('#fDepartments input[name="dept"]:checked')].map(cb => cb.value);
 
   return {
@@ -1196,6 +1312,8 @@ function collectEditorPayload() {
     image: $('fImageUrl').value.trim(),
     visible,
     availability,
+    warehouses,
+    bdStockOverride,
     stockMode,
     priceMode,
     price: priceMode === 'manual' ? (priceRaw || 'Liên hệ') : '',
@@ -1204,6 +1322,8 @@ function collectEditorPayload() {
     indication: $('fIndication').value.trim(),
     group: $('fGroup').value,
     departments,
+    syncToSheet: Boolean($('fSyncToSheet').checked),
+    overwriteSheet: true,
   };
 }
 
@@ -1512,7 +1632,8 @@ async function runLiveBatchPublish() {
         return payload;
       });
       progress.textContent = `Đang đăng bán lên antinpharma.vn: ${Math.min(i + chunk.length, items.length)} / ${items.length} sản phẩm…`;
-      const res = await apiPost('/seller/product/bulk', {action: 'upsert_batch', items: chunk});
+      const syncToSheet = Boolean($('optImportSyncSheet')?.checked);
+      const res = await apiPost('/seller/product/bulk', {action: 'upsert_batch', items: chunk, syncToSheet: syncToSheet ? undefined : false});
       for (const saved of res.items || []) state.overrides[saved.productId] = saved;
       state.overlayVersion = res.overlayVersion;
       state.overlayUpdatedAt = res.overlayUpdatedAt;
@@ -1643,8 +1764,9 @@ function renderStockReport() {
         ? '<span class="pill pill-green">Còn hàng</span>'
         : `<span class="pill pill-red">Hết (&lt; ${row.threshold})</span>`;
       const fixBtn = row.mismatch
-        ? `<button type="button" class="btn btn-primary btn-sm" data-report-fix="${esc(p.productId)}" data-target-state="${row.ruleState}">Đặt ${row.inStockByRule ? 'Đang bán' : 'Hết hàng'}</button>`
-        : `<button type="button" class="btn btn-outline btn-sm" data-edit-id="${esc(p.productId)}">Sửa</button>`;
+        ? `<button type="button" class="btn btn-primary btn-sm" data-report-fix="${esc(p.productId)}" data-target-state="${row.ruleState}">Đặt ${row.inStockByRule ? 'Đang bán' : 'Hết hàng'}</button>
+           <button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}">✎ Chỉnh / Ghi đè</button>`
+        : `<button type="button" class="btn-edit-pill" data-edit-id="${esc(p.productId)}">✎ Chỉnh / Ghi đè</button>`;
       return `<tr>
         <td class="col-stt">${start + idx + 1}</td>
         <td class="col-product">
@@ -1852,13 +1974,283 @@ async function loadAndRenderOrders(force = false) {
 }
 
 // ============================================================
-// VIEW 7: SETTINGS
+// VIEW 7: SETTINGS & GOOGLE DRIVE DATA SAN SYNC
 // ============================================================
+function buildAppsScriptCode(secret) {
+  const sec = String(secret || 'CHANGE_ME_SECRET');
+  const dataSanId = state.sheetSync?.dataSanSheetId || '1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU';
+  const backupId = state.sheetSync?.backupSheetId || '1AlreWSLbHiXHGP9BqdMH1WC_wVyEbV3pRREXVuD3r9k';
+  return `/**
+ * An Tín Pharma — Seller Center -> Google Drive Data sàn & Backup 1 Realtime Sync
+ * Dán vào: Google Sheet "Data sàn" -> Tiện ích mở rộng -> Apps Script -> Code.gs
+ * Triển khai: Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone
+ */
+const SYNC_SECRET = ${JSON.stringify(sec)};
+const DEFAULT_DATA_SAN_ID = ${JSON.stringify(dataSanId)};
+const DEFAULT_BACKUP_ID = ${JSON.stringify(backupId)};
+
+function doGet() {
+  return jsonOut({ ok: true, service: 'antin-data-san-sync', ready: true });
+}
+
+function doPost(e) {
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const body = JSON.parse(raw);
+    if (!body || typeof body.secret !== 'string' || !safeEqual(body.secret, SYNC_SECRET)) {
+      return jsonOut({ ok: false, error: 'Sai mã bảo mật đồng bộ (SYNC_SECRET).' });
+    }
+    const dataSanId = body.dataSanSheetId || DEFAULT_DATA_SAN_ID;
+    const backupId = body.backupSheetId || DEFAULT_BACKUP_ID;
+
+    if (body.action === 'ping') {
+      const ds = SpreadsheetApp.openById(dataSanId).getSheetByName('check');
+      const bk = SpreadsheetApp.openById(backupId).getSheetByName('Sheet1');
+      if (!ds) return jsonOut({ ok: false, error: 'Không tìm thấy tab "check" trong Data sàn.' });
+      if (!bk) return jsonOut({ ok: false, error: 'Không tìm thấy tab "Sheet1" trong Data sàn backup 1.' });
+      return jsonOut({
+        ok: true,
+        dataSanRows: findLastColARow(ds, 2),
+        backupRows: findLastColARow(bk, 1),
+        message: 'Kết nối Google Drive Data sàn & Backup 1 thành công!',
+      });
+    }
+
+    if (body.action === 'upsert') {
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return jsonOut({ ok: false, error: 'Danh sách sản phẩm trống.' });
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        const dsSheet = SpreadsheetApp.openById(dataSanId).getSheetByName('check');
+        const bkSheet = SpreadsheetApp.openById(backupId).getSheetByName('Sheet1');
+        if (!dsSheet || !bkSheet) {
+          return jsonOut({ ok: false, error: 'Không mở được tab check (Data sàn) hoặc Sheet1 (Backup 1).' });
+        }
+        const results = upsertAllItems(dsSheet, bkSheet, items);
+        SpreadsheetApp.flush();
+        return jsonOut({ ok: true, count: results.length, results });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    return jsonOut({ ok: false, error: 'Hành động không được hỗ trợ.' });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function upsertAllItems(dsSheet, bkSheet, items) {
+  let dsLast = findLastColARow(dsSheet, 2);
+  let bkLast = findLastColARow(bkSheet, 1);
+
+  const dsIndex = buildRowIndex(dsSheet, 3, dsLast);
+  const bkIndex = buildRowIndex(bkSheet, 2, bkLast);
+  const results = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i] || {};
+    const id = String(it.productId || '').trim();
+    if (!id) continue;
+    const region = String(it.region || 'MIENNAM').trim() || 'MIENNAM';
+    const key = id + '|' + region;
+    const overwrite = it.overwriteExisting !== false;
+    const idCell = /^\\d+$/.test(id) ? Number(id) : id;
+
+    // 1. Upsert into Data sàn (tab "check", headers row 2, price in thousands!)
+    let dsRowNum = dsIndex[key] || 0;
+    let dsAction = 'updated';
+    if (!dsRowNum) {
+      dsLast += 1;
+      dsRowNum = dsLast;
+      dsIndex[key] = dsRowNum;
+      dsAction = 'appended';
+    }
+    const dsCur = dsAction === 'updated' ? dsSheet.getRange(dsRowNum, 1, 1, 10).getValues()[0] : ['', '', '', '', '', '', '', '', '', ''];
+    const dsNext = [
+      idCell,
+      region,
+      pickCell(dsCur[2], it.name, overwrite),
+      pickCell(dsCur[3], it.brand, overwrite),
+      pickCell(dsCur[4], it.category, overwrite),
+      pickNumCell(dsCur[5], it.priceThousands, overwrite),
+      pickStockCell(dsCur[6], it.bdStock, overwrite),
+      pickCell(dsCur[7], it.active, overwrite),
+      pickCell(dsCur[8], it.indication, overwrite),
+      pickCell(dsCur[9], it.imageUrl, overwrite),
+    ];
+    dsSheet.getRange(dsRowNum, 1, 1, 10).setValues([dsNext]);
+    if (typeof dsNext[5] === 'number') dsSheet.getRange(dsRowNum, 6).setNumberFormat('#,##0.000');
+
+    // 2. Upsert into Data sàn backup 1 (tab "Sheet1", headers row 1, price in whole VND!)
+    let bkRowNum = bkIndex[key] || 0;
+    let bkAction = 'updated';
+    if (!bkRowNum) {
+      bkLast += 1;
+      bkRowNum = bkLast;
+      bkIndex[key] = bkRowNum;
+      bkAction = 'appended';
+    }
+    const bkCur = bkAction === 'updated' ? bkSheet.getRange(bkRowNum, 1, 1, 10).getValues()[0] : ['', '', '', '', '', '', '', '', '', ''];
+    const bkNext = [
+      idCell,
+      region,
+      pickCell(bkCur[2], it.name, overwrite),
+      pickCell(bkCur[3], it.brand, overwrite),
+      pickCell(bkCur[4], it.category, overwrite),
+      pickNumCell(bkCur[5], it.priceVnd, overwrite),
+      pickStockCell(bkCur[6], it.bdStock, overwrite),
+      pickCell(bkCur[7], it.active, overwrite),
+      pickCell(bkCur[8], it.indication, overwrite),
+      pickCell(bkCur[9], it.imageUrl, overwrite),
+    ];
+    bkSheet.getRange(bkRowNum, 1, 1, 10).setValues([bkNext]);
+    if (typeof bkNext[5] === 'number') bkSheet.getRange(bkRowNum, 6).setNumberFormat('#,##0');
+
+    results.push({
+      productId: id,
+      dataSanAction: dsAction,
+      dataSanRow: dsRowNum,
+      backupAction: bkAction,
+      backupRow: bkRowNum,
+    });
+  }
+  return results;
+}
+
+function findLastColARow(sheet, headerRow) {
+  const maxRow = sheet.getLastRow();
+  if (maxRow <= headerRow) return headerRow;
+  const colA = sheet.getRange(1, 1, maxRow, 1).getValues();
+  for (let r = maxRow - 1; r >= headerRow; r--) {
+    if (String(colA[r][0] === null || colA[r][0] === undefined ? '' : colA[r][0]).trim() !== '') {
+      return r + 1;
+    }
+  }
+  return headerRow;
+}
+
+function buildRowIndex(sheet, startRow, lastRow) {
+  const map = {};
+  if (lastRow < startRow) return map;
+  const vals = sheet.getRange(startRow, 1, lastRow - startRow + 1, 2).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    const id = String(vals[i][0] === null || vals[i][0] === undefined ? '' : vals[i][0]).trim();
+    const reg = String(vals[i][1] === null || vals[i][1] === undefined ? '' : vals[i][1]).trim();
+    if (id && reg) map[id + '|' + reg] = startRow + i;
+  }
+  return map;
+}
+
+function pickCell(cur, next, overwrite) {
+  const n = next === null || next === undefined ? '' : String(next).trim();
+  const c = cur === null || cur === undefined ? '' : String(cur).trim();
+  if (n !== '') return overwrite || c === '' ? n : cur;
+  return cur;
+}
+
+function pickNumCell(cur, next, overwrite) {
+  if (typeof next === 'number' && isFinite(next) && next > 0) {
+    return overwrite || cur === '' || cur === null || cur === undefined ? next : cur;
+  }
+  return cur;
+}
+
+function pickStockCell(cur, next, overwrite) {
+  if (typeof next === 'number' && isFinite(next) && next >= 0) {
+    return overwrite || cur === '' || cur === null || cur === undefined ? Math.round(next) : cur;
+  }
+  return cur === '' || cur === null || cur === undefined ? 0 : cur;
+}
+
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+`;
+}
+
+async function pushProductsToSheetUi(productIds, {allCustom = false, label = ''} = {}) {
+  if (!state.sheetSync?.configured) {
+    toast('Chưa kết nối Apps Script ghi Data sàn — đang mở trang Cài đặt & Đồng bộ để dán URL Web App.', 'err');
+    setView('settings');
+    return;
+  }
+  const msg = allCustom
+    ? 'Đồng bộ tất cả sản phẩm tự thêm tay lên Google Drive Data sàn & Backup 1?'
+    : `Ghi / Ghi đè đầy đủ ${label || `${productIds.length} sản phẩm`} vào Google Drive Data sàn & Backup 1?`;
+  if (!confirm(msg)) return;
+  try {
+    const res = await apiPost('/seller/sheet-sync/push', allCustom ? {allCustom: true, overwriteExisting: true} : {productIds, overwriteExisting: true});
+    for (const saved of res.items || []) state.overrides[saved.productId] = saved;
+    if (res.syncedCount === 0) {
+      toast(res.message || 'Không có sản phẩm nào cần đồng bộ thêm.');
+      return;
+    }
+    rebuildProducts();
+    renderCurrentView();
+    const first = res.results?.[0];
+    const rowDetail = res.syncedCount === 1 && first?.dataSanRow
+      ? ` (Data sàn #${first.dataSanRow}${first.backupRow ? `, Backup 1 #${first.backupRow}` : ''})`
+      : '';
+    toast(`☁ Đã ghi đầy đủ ${res.syncedCount} sản phẩm vào Google Drive Data sàn & Backup 1${rowDetail}!`);
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function loadSheetSyncConfig() {
+  try {
+    const res = await apiPost('/seller/sheet-sync/config', {action: 'get'});
+    state.sheetSync = res.config || state.sheetSync;
+    state.sheetWebhookSecret = res.webhookSecret || '';
+    renderSettingsSheetCard();
+  } catch {}
+}
+
+function renderSettingsSheetCard() {
+  const cfg = state.sheetSync || {};
+  const badge = $('cfgSheetStatusBadge');
+  if (badge) {
+    badge.className = `pill ${cfg.configured ? 'pill-green' : 'pill-amber'}`;
+    badge.textContent = cfg.configured ? '● Đã kết nối realtime' : '○ Chưa kết nối';
+  }
+  if ($('cfgSheetWebhookUrl') && document.activeElement !== $('cfgSheetWebhookUrl')) {
+    $('cfgSheetWebhookUrl').value = cfg.webhookUrl || '';
+  }
+  if ($('cfgSheetWebhookSecret')) {
+    $('cfgSheetWebhookSecret').value = state.sheetWebhookSecret || cfg.secretPreview || '';
+  }
+  if ($('cfgAutoSyncCustom')) {
+    $('cfgAutoSyncCustom').checked = cfg.autoSyncCustom !== false;
+  }
+  const lastTestEl = $('cfgSheetLastTest');
+  if (lastTestEl) {
+    if (cfg.lastTestAt) {
+      lastTestEl.textContent = `${cfg.lastTestOk ? '✓' : '⚠'} ${cfg.lastTestMessage || ''} (${formatDateTime(cfg.lastTestAt)})`;
+    } else {
+      const pendingCnt = state.products.filter(p => p.source === 'custom' && p.sheetSync?.status !== 'synced').length;
+      lastTestEl.textContent = pendingCnt > 0
+        ? `Hiện có ${pendingCnt} sản phẩm tự thêm đang chờ đồng bộ lên Data sàn.`
+        : 'Chưa kiểm tra kết nối Web App.';
+    }
+  }
+}
+
 function renderSettings() {
   $('settingsSyncDetails').innerHTML = renderSyncRows() + `
     <div class="sync-row"><span>Cơ chế bảo vệ</span><strong>Hàng tự thêm &amp; ghi đè không bị Sheet sync ghi đè</strong></div>
     <div class="sync-row"><span>Bảo mật giá bán</span><strong>Giá riêng tư chỉ trả qua Worker khi khách đăng nhập</strong></div>
   `;
+  renderSettingsSheetCard();
+  void loadSheetSyncConfig();
 }
 
 // ============================================================
@@ -2005,6 +2397,14 @@ function bindEvents() {
       return;
     }
 
+    const pushSheetBtn = e.target.closest('[data-push-sheet-id]');
+    if (pushSheetBtn) {
+      const id = pushSheetBtn.dataset.pushSheetId;
+      const p = state.productMap.get(id);
+      await pushProductsToSheetUi([id], {label: p ? `"${p.name}" (#${id})` : `#${id}`});
+      return;
+    }
+
     const copyBtn = e.target.closest('[data-copy-id]');
     if (copyBtn) {
       const id = copyBtn.dataset.copyId;
@@ -2055,6 +2455,12 @@ function bindEvents() {
       if (action === 'adjust_price') {
         $('bulkPriceDesc').textContent = `Áp dụng cho ${ids.length} sản phẩm đã chọn.`;
         $('bulkPriceDialog').showModal();
+        return;
+      }
+      if (action === 'push_sheet') {
+        await pushProductsToSheetUi(ids);
+        state.selectedIds.clear();
+        renderProductList();
         return;
       }
       if (action === 'reset') {
@@ -2443,20 +2849,47 @@ function bindEvents() {
   });
 
   // Editor interactions
+  const activateManualOverride = () => {
+    if ($('editMode').value === 'override') {
+      const manualRadio = document.querySelector('input[name="editControlMode"][value="manual"]');
+      if (manualRadio && !manualRadio.checked) {
+        manualRadio.checked = true;
+        applyControlModeUi();
+      }
+    }
+  };
+  document.querySelectorAll('input[name="editControlMode"]').forEach(r => {
+    r.addEventListener('change', applyControlModeUi);
+  });
+  $('fSyncToSheet').addEventListener('change', updateEditorSaveLabel);
+  ['fName', 'fBrand', 'fCategory', 'fSpec', 'fActive', 'fIndication', 'fImageUrl', 'fGroup'].forEach(id => {
+    $(id)?.addEventListener('input', activateManualOverride);
+    $(id)?.addEventListener('change', activateManualOverride);
+  });
+  ['fWhDn', 'fWhBd'].forEach(id => {
+    $(id)?.addEventListener('change', () => {
+      activateManualOverride();
+      if ($('editMode').value === 'override' && ($(id).value !== 'auto')) $('fManualStock').checked = true;
+    });
+  });
+
   $('generateIdBtn').addEventListener('click', () => {
     $('fProductId').value = generateNextCustomId();
     $('fName').focus();
   });
   $('fPrice').addEventListener('input', () => {
+    activateManualOverride();
     if ($('editMode').value === 'override') $('fManualPrice').checked = true;
     updatePricePreview();
   });
   $('fContactPrice').addEventListener('change', () => {
+    activateManualOverride();
     if ($('editMode').value === 'override') $('fManualPrice').checked = true;
     updatePricePreview();
   });
   document.querySelectorAll('input[name="sellState"]').forEach(r => {
     r.addEventListener('change', () => {
+      activateManualOverride();
       if ($('editMode').value === 'override') $('fManualStock').checked = true;
     });
   });
@@ -2521,8 +2954,22 @@ function bindEvents() {
       if (payload.draftId) state.drafts = state.drafts.filter(d => d.draftId !== payload.draftId);
       state.overlayVersion = res.overlayVersion;
       state.overlayUpdatedAt = res.overlayUpdatedAt;
+      if (payload.bdStockOverride !== null && Number.isInteger(payload.bdStockOverride)) {
+        state.bdStocks[res.item.productId] = payload.bdStockOverride;
+      }
       rebuildProducts();
-      toast(`Đã lưu "${res.item.name || res.item.productId}" và đồng bộ lên antinpharma.vn!`);
+      const ssr = res.sheetSyncResult;
+      if (ssr?.ok) {
+        const first = ssr.results?.[0];
+        const detail = first?.dataSanRow ? ` (Data sàn #${first.dataSanRow}${first.backupRow ? `, Backup 1 #${first.backupRow}` : ''})` : '';
+        toast(`☁ Đã lưu "${res.item.name || res.item.productId}" & cập nhật đầy đủ vào Google Drive Data sàn${detail}!`);
+      } else if (ssr && !ssr.configured) {
+        toast(`Đã lưu "${res.item.name || res.item.productId}" lên antinpharma.vn (đang chờ nối Apps Script trong Cài đặt để ghi vào Data sàn).`);
+      } else if (ssr && ssr.status === 'error') {
+        toast(`Đã lưu lên web, nhưng chưa ghi được vào Data sàn: ${ssr.error || 'Lỗi kết nối'}`, 'err');
+      } else {
+        toast(`Đã lưu "${res.item.name || res.item.productId}" và đồng bộ lên antinpharma.vn!`);
+      }
       setView('products');
     } catch (err) {
       $('editorError').textContent = err.message;
@@ -2661,6 +3108,69 @@ function bindEvents() {
       updateSidebarBadges();
       toast('Đã xóa Kho tra cứu Thuocsi.');
     } catch (err) { toast(err.message, 'err'); }
+  });
+
+  // Pending sheet sync banner & Settings Drive connector
+  $('syncPendingSheetBtn').addEventListener('click', () => void pushProductsToSheetUi([], {allCustom: true}));
+  $('syncAllCustomToSheetBtn').addEventListener('click', () => void pushProductsToSheetUi([], {allCustom: true}));
+  $('genSheetSecretBtn').addEventListener('click', async () => {
+    if (!confirm('Tạo mã bảo mật SYNC_SECRET mới? (Bạn sẽ cần dán lại mã Apps Script mới vào Data sàn nếu đã cài trước đó)')) return;
+    try {
+      const res = await apiPost('/seller/sheet-sync/config', {action: 'generate_secret'});
+      state.sheetSync = res.config;
+      state.sheetWebhookSecret = res.webhookSecret || '';
+      renderSettingsSheetCard();
+      toast('Đã tạo mã bảo mật SYNC_SECRET mới.');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  $('copyAppsScriptBtn').addEventListener('click', async () => {
+    if (!state.sheetWebhookSecret) await loadSheetSyncConfig();
+    const code = buildAppsScriptCode(state.sheetWebhookSecret);
+    try {
+      await navigator.clipboard.writeText(code);
+      toast('📋 Đã sao chép mã Apps Script (Code.gs) đầy đủ kèm mã bảo mật! Mở Data sàn → Extensions → Apps Script để dán.');
+    } catch {
+      toast('Trình duyệt chặn sao chép tự động — hãy mở hướng dẫn bên dưới.', 'err');
+    }
+  });
+  $('sheetSyncConfigForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const fb = $('sheetSyncFeedback');
+    fb.hidden = true;
+    fb.classList.remove('is-error');
+    const btn = $('saveSheetSyncBtn');
+    btn.disabled = true;
+    btn.textContent = 'Đang lưu & kiểm tra…';
+    try {
+      const webhookUrl = $('cfgSheetWebhookUrl').value.trim();
+      const res = await apiPost('/seller/sheet-sync/config', {
+        action: 'save',
+        webhookUrl,
+        webhookSecret: state.sheetWebhookSecret || undefined,
+        autoSyncCustom: $('cfgAutoSyncCustom').checked,
+        test: Boolean(webhookUrl),
+      });
+      state.sheetSync = res.config;
+      state.sheetWebhookSecret = res.webhookSecret || state.sheetWebhookSecret;
+      renderSettingsSheetCard();
+      $('settingsSyncDetails').innerHTML = renderSyncRows() + `
+        <div class="sync-row"><span>Cơ chế bảo vệ</span><strong>Hàng tự thêm &amp; ghi đè không bị Sheet sync ghi đè</strong></div>
+        <div class="sync-row"><span>Bảo mật giá bán</span><strong>Giá riêng tư chỉ trả qua Worker khi khách đăng nhập</strong></div>
+      `;
+      fb.textContent = webhookUrl
+        ? `✓ ${res.config?.lastTestMessage || 'Đã lưu và kiểm tra kết nối Google Drive Data sàn thành công!'}`
+        : '✓ Đã cập nhật cấu hình đồng bộ Data sàn.';
+      fb.hidden = false;
+      toast(webhookUrl ? 'Đã kết nối ghi tự động vào Google Drive Data sàn!' : 'Đã lưu cấu hình.');
+    } catch (err) {
+      fb.textContent = err.message;
+      fb.classList.add('is-error');
+      fb.hidden = false;
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔌 Lưu & Kiểm tra kết nối';
+    }
   });
 
   // Orders refresh

@@ -4,7 +4,7 @@ import worker, {OrderReceiver} from './orders.mjs';
 import {
   validateProductId, formatPriceVnd, sanitizeImageUrl, detectImageType,
   toPublicOverlayItem, mergePricesWithSeller, mergeCatalogueWithSeller,
-  parseMisaInventoryCsv,
+  parseMisaInventoryCsv, validateSheetWebhookUrl, buildSheetSyncPayloadItem,
 } from './seller.mjs';
 
 function makeStorage(initial = []) {
@@ -448,6 +448,121 @@ test('POST /admin/prices stores private bdStocks for /seller/bootstrap without l
     body: '{}',
   }), env)).json();
   assert.equal(custPricesJson.bdStocks, undefined);
+
+  // Alphanumeric custom product IDs (e.g. AT1001) are accepted by /admin/prices once synced to Data san
+  const customIdPriceRes = await worker.fetch(new Request('https://worker.test/admin/prices', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Authorization: 'Bearer sync-secret'},
+    body: JSON.stringify({prices: {'1146': '100.000đ', AT1001: '104.800đ'}}),
+  }), env);
+  assert.equal(customIdPriceRes.status, 200);
+});
+
+test('Drive Data san sheet sync auto-pushes custom products, supports arbitrary overrides and manual warehouse control', async t => {
+  // Webhook URL validation blocks non-Google-Apps-Script targets
+  assert.equal(validateSheetWebhookUrl('https://script.google.com/macros/s/AKfycbx1234567890abcdefghij/exec'), 'https://script.google.com/macros/s/AKfycbx1234567890abcdefghij/exec');
+  assert.throws(() => validateSheetWebhookUrl('https://evil.example.com/hook'), /Apps Script/);
+  assert.throws(() => validateSheetWebhookUrl('http://script.google.com/macros/s/AKfycbx1234567890abcdefghij/exec'), /Apps Script/);
+
+  // Payload builder formats Data san col F in thousands (PRICE_MULTIPLIER=1000) and Backup 1 in whole VND
+  const row = buildSheetSyncPayloadItem('2001870', {
+    item: {
+      productId: '2001870', mode: 'custom', name: 'Ameflu Day Time OPV (H/120v)', brand: 'OPV',
+      category: 'Thuốc không kê đơn', price: '104.800đ', priceMode: 'manual', availability: 'in_stock',
+      active: 'Paracetamol 500mg', indication: 'Giảm triệu chứng cảm cúm', image: '/media/0123456789abcdef01234567.webp',
+    },
+    workerOrigin: 'https://antin-orders.minhtran123hehe.workers.dev',
+    bdStockOverride: 15,
+  });
+  assert.equal(row.priceVnd, 104800);
+  assert.equal(row.priceThousands, 104.8);
+  assert.equal(row.bdStock, 15);
+  assert.equal(row.imageUrl, 'https://antin-orders.minhtran123hehe.workers.dev/media/0123456789abcdef01234567.webp');
+
+  const st = makeStorage([
+    ['prices:current', {version: 1, updatedAt: '2026-12-20T01:00:00.000Z', pricesSha256: 'a'.repeat(64), count: 2, prices: {'1146': '100.000đ', '1505': '220.000đ'}}],
+    ['stocks:current', {version: 1, updatedAt: '2026-12-20T01:00:00.000Z', count: 2, bdStocks: {'1146': 0, '1505': 5}}],
+  ]);
+  const {env} = makeEnv(st);
+  const {token} = await (await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'})).json();
+
+  // 1. Saving custom product BEFORE webhook configured succeeds on web and marks sheetSync pending (never fails save!)
+  const pendingSave = await (await sellerPost(env, '/seller/product/save', {
+    productId: '2001870', mode: 'custom', name: 'Ameflu Day Time OPV (H/120v)', brand: 'OPV',
+    category: 'Thuốc không kê đơn', price: 104800, availability: 'in_stock', visible: true,
+    warehouses: {dn: 'in_stock', bd: 'out_of_stock'},
+  }, token)).json();
+  assert.equal(pendingSave.ok, true);
+  assert.equal(pendingSave.item.sheetSync.status, 'pending');
+  assert.equal(pendingSave.sheetSyncResult.configured, false);
+
+  // Verify public overlay exposes manual warehouse states but NEVER exposes sheetSync/bdStockOverride/price
+  const overlayJson = await (await worker.fetch(new Request('https://worker.test/catalog/overlay', {
+    method: 'GET', headers: {Origin: 'https://antinpharma.vn'},
+  }), env)).json();
+  assert.deepEqual(overlayJson.items['2001870'].warehouses, {dn: 'in_stock', bd: 'out_of_stock'});
+  assert.equal(overlayJson.items['2001870'].sheetSync, undefined);
+  assert.equal(overlayJson.items['2001870'].price, undefined);
+
+  // 2. Mock Apps Script Web App webhook and configure it via /seller/sheet-sync/config
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const sUrl = String(url);
+    if (sUrl === 'https://catalogue.test/catalogue.js') {
+      return new Response('window.ANTIN_PRODUCTS = ' + JSON.stringify(baseCatalogue) + ';');
+    }
+    if (sUrl.startsWith('https://script.google.com/macros/s/')) {
+      const payload = JSON.parse(init.body);
+      calls.push(payload);
+      if (payload.action === 'ping') {
+        return Response.json({ok: true, dataSanRows: 808, backupRows: 874, message: 'OK'});
+      }
+      if (payload.action === 'upsert') {
+        return Response.json({
+          ok: true,
+          results: payload.items.map((it, i) => ({
+            productId: it.productId, dataSanAction: 'appended', dataSanRow: 809 + i,
+            backupAction: 'appended', backupRow: 875 + i,
+          })),
+        });
+      }
+    }
+    return new Response('not found', {status: 404});
+  });
+
+  const cfgRes = await (await sellerPost(env, '/seller/sheet-sync/config', {
+    action: 'save',
+    webhookUrl: 'https://script.google.com/macros/s/AKfycbx1234567890abcdefghij/exec',
+    webhookSecret: '0123456789abcdef0123456789abcdef',
+    autoSyncCustom: true,
+    test: true,
+  }, token)).json();
+  assert.equal(cfgRes.ok, true);
+  assert.equal(cfgRes.config.configured, true);
+  assert.equal(cfgRes.config.lastTestOk, true);
+
+  // 3. Push pending custom product via /seller/sheet-sync/push {allCustom: true}
+  const pushCustom = await (await sellerPost(env, '/seller/sheet-sync/push', {allCustom: true}, token)).json();
+  assert.equal(pushCustom.ok, true);
+  assert.equal(pushCustom.syncedCount, 1);
+  assert.equal(pushCustom.items[0].sheetSync.status, 'synced');
+  assert.equal(pushCustom.items[0].sheetSync.dataSanRow, 809);
+  assert.equal(pushCustom.items[0].sheetSync.backupRow, 875);
+
+  // 4. Overriding an existing Sheet product with syncToSheet=true & bdStockOverride writes to Data san + updates DO bdStocks
+  const overSave = await (await sellerPost(env, '/seller/product/save', {
+    productId: '1505', mode: 'override', name: 'Nexium Mups 40mg (Chỉnh tay)', priceMode: 'manual',
+    price: 245000, stockMode: 'manual', availability: 'in_stock', bdStockOverride: 30, syncToSheet: true,
+  }, token)).json();
+  assert.equal(overSave.ok, true);
+  assert.equal(overSave.item.sheetSync.status, 'synced');
+  const upsertCall = calls.at(-1);
+  assert.equal(upsertCall.action, 'upsert');
+  assert.equal(upsertCall.items[0].productId, '1505');
+  assert.equal(upsertCall.items[0].priceThousands, 245);
+  assert.equal(upsertCall.items[0].priceVnd, 245000);
+  assert.equal(upsertCall.items[0].bdStock, 30);
+  assert.equal(st.data.get('stocks:current').bdStocks['1505'], 30);
 });
 
 test('pharma brand banners save with validation and expose only active banners via public overlay', async () => {

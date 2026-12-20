@@ -450,3 +450,32 @@ test('2-warehouse stock rule: Kho Đà Nẵng = max(0, MISA - BD), total = ĐN +
   assert.doesNotMatch(JSON.stringify(out), /bdStocks|misaStock|daNangStock|"\d{2}"/);
   assert.equal(readMisaStocks(misaValues).get('1505'), 40);
 });
+
+test('syncImages allows Seller Center media host URLs and still rejects arbitrary third-party hosts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'antin-img-seller-'));
+  try {
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const values = [
+      [],
+      ['product_id', 'sales_region_code', 'link ảnh URL'],
+      ['2001870', 'MIENNAM', 'https://antin-orders.minhtran123hehe.workers.dev/media/0123456789abcdef01234567.png'],
+      ['9999', 'MIENNAM', 'https://evil.example.com/pic.png'],
+    ];
+    const prods = [
+      { productId: '2001870', name: 'Ameflu', image: '' },
+      { productId: '9999', name: 'BadHost', image: 'images/old.png' },
+    ];
+    const fakeFetch = async () => new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png' } });
+    const res = await syncImages(dir, prods, values, fakeFetch);
+    assert.equal(res.downloaded, 1);
+    assert.match(res.products.find(p => p.productId === '2001870').image, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
+    assert.equal(res.products.find(p => p.productId === '9999').image, 'images/old.png');
+    assert.equal(res.failures.length, 1);
+    assert.equal(res.failures[0].productId, '9999');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

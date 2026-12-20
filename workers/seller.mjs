@@ -162,10 +162,105 @@ function decodeBase64Bytes(input) {
 }
 
 const VALID_AVAILABILITY = new Set(['in_stock', 'out_of_stock', 'unknown']);
+const VALID_WAREHOUSE_STATE = new Set(['auto', 'in_stock', 'out_of_stock']);
 const VALID_DEPT = /^[a-z0-9_-]{1,40}$/;
 const VALID_BANNER_THEMES = new Set(['teal', 'navy', 'emerald', 'amber', 'rose']);
 const VALID_BANNER_LINKS = new Set(['brand', 'category', 'url', 'zalo']);
 const MAX_BANNERS = 12;
+const DATA_SAN_SHEET_ID = '1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU';
+const DATA_SAN_BACKUP_SHEET_ID = '1AlreWSLbHiXHGP9BqdMH1WC_wVyEbV3pRREXVuD3r9k';
+const DATA_SAN_SHEET_URL = `https://docs.google.com/spreadsheets/d/${DATA_SAN_SHEET_ID}/edit`;
+const DATA_SAN_BACKUP_URL = `https://docs.google.com/spreadsheets/d/${DATA_SAN_BACKUP_SHEET_ID}/edit`;
+
+export function validateSheetWebhookUrl(raw) {
+  const value = cleanLine(raw, 500);
+  if (!value) return '';
+  let parsed;
+  try { parsed = new URL(value); } catch {
+    throw new SellerError('URL Apps Script đồng bộ Data sàn không hợp lệ.');
+  }
+  const okHost = parsed.protocol === 'https:' && parsed.hostname === 'script.google.com' && !parsed.username && !parsed.password && !parsed.port;
+  const okPath = /^\/(?:a\/macros\/[A-Za-z0-9.-]+\/)?macros\/s\/[A-Za-z0-9_-]{20,160}\/exec$/.test(parsed.pathname);
+  if (!okHost || !okPath) {
+    throw new SellerError('URL đồng bộ phải là Web App của Google Apps Script (dạng https://script.google.com/macros/s/.../exec).');
+  }
+  return parsed.origin + parsed.pathname;
+}
+
+export function validateWarehousesOverride(raw, existing = null) {
+  if (raw === undefined) return existing || null;
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new SellerError('Tùy chỉnh trạng thái 2 kho không hợp lệ.');
+  }
+  const dn = VALID_WAREHOUSE_STATE.has(raw.dn) ? raw.dn : (existing?.dn || 'auto');
+  const bd = VALID_WAREHOUSE_STATE.has(raw.bd) ? raw.bd : (existing?.bd || 'auto');
+  if (dn === 'auto' && bd === 'auto') return null;
+  return {dn, bd};
+}
+
+function validateOptionalBdStock(raw, existing = null) {
+  if (raw === undefined) return existing ?? null;
+  if (raw === null || raw === '') return null;
+  const num = Number(String(raw).replace(/[.,\s]/g, ''));
+  if (!Number.isInteger(num) || num < 0 || num > 100000000) {
+    throw new SellerError('Số tồn kho BD ghi lên Data sàn phải là số nguyên từ 0 trở lên.');
+  }
+  return num;
+}
+
+export function buildSheetSyncPayloadItem(productId, {
+  item = null,
+  base = null,
+  sheetPrices = {},
+  bdStocks = {},
+  workerOrigin = '',
+  storefrontOrigin = 'https://antinpharma.vn',
+  overwriteExisting = true,
+  bdStockOverride = null,
+} = {}) {
+  const id = String(productId);
+  const name = item?.name || base?.name || '';
+  const brand = item?.brand || base?.brand || '';
+  const category = item?.category || base?.category || 'Khác';
+  const spec = item?.spec || base?.spec || '';
+  const active = item?.active || base?.active || '';
+  const indication = item?.indication || base?.indication || '';
+  const priceText = (item && (item.mode === 'custom' || item.priceMode === 'manual'))
+    ? (item.price || 'Liên hệ')
+    : (sheetPrices?.[id] || base?.price || 'Liên hệ');
+  const priceVnd = parseVndNumber(priceText);
+  const priceThousands = priceVnd ? Number((priceVnd / 1000).toFixed(3)) : '';
+  const availability = (item && (item.mode === 'custom' || item.stockMode === 'manual') && item.availability)
+    ? item.availability
+    : (base?.availability || 'in_stock');
+  let bdStock = 0;
+  if (Number.isInteger(bdStockOverride) && bdStockOverride >= 0) bdStock = bdStockOverride;
+  else if (Number.isInteger(item?.bdStockOverride) && item.bdStockOverride >= 0) bdStock = item.bdStockOverride;
+  else if (bdStocks && Object.hasOwn(bdStocks, id) && Number.isInteger(bdStocks[id])) bdStock = bdStocks[id];
+
+  let imageUrl = item?.image || base?.image || '';
+  if (imageUrl.startsWith('/media/') && workerOrigin) imageUrl = `${workerOrigin}${imageUrl}`;
+  else if (imageUrl.startsWith('images/')) imageUrl = `${storefrontOrigin.replace(/\/+$/, '')}/${imageUrl}`;
+
+  return {
+    productId: id,
+    region: 'MIENNAM',
+    name,
+    brand,
+    category,
+    spec,
+    priceText,
+    priceVnd: priceVnd || '',
+    priceThousands,
+    bdStock,
+    availability,
+    active,
+    indication,
+    imageUrl,
+    overwriteExisting: Boolean(overwriteExisting),
+  };
+}
 
 function sanitizeHttpsLink(raw) {
   const value = cleanLine(raw, 500);
@@ -293,6 +388,9 @@ export function validateSellerItem(body, existing = null) {
   const origin = body.origin !== undefined ? cleanLine(body.origin, 80) : (existing?.origin || '');
   const skuCode = body.skuCode !== undefined ? cleanLine(body.skuCode, 80) : (existing?.skuCode || '');
   const note = body.note !== undefined ? cleanText(body.note, 1000) : (existing?.note || '');
+  const warehouses = validateWarehousesOverride(body.warehouses, existing?.warehouses || null);
+  const bdStockOverride = validateOptionalBdStock(body.bdStockOverride, existing?.bdStockOverride ?? null);
+  const sheetSync = existing?.sheetSync || null;
   const now = new Date().toISOString();
 
   return {
@@ -301,6 +399,8 @@ export function validateSellerItem(body, existing = null) {
     visible,
     stockMode,
     availability,
+    warehouses,
+    bdStockOverride,
     priceMode,
     price,
     name,
@@ -318,6 +418,7 @@ export function validateSellerItem(body, existing = null) {
     origin,
     skuCode,
     note,
+    sheetSync,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -333,6 +434,12 @@ export function toPublicOverlayItem(item, workerOrigin = '') {
     updatedAt: item.updatedAt,
   };
   if (out.stockMode === 'manual' && item.availability) out.availability = item.availability;
+  if (item.warehouses && typeof item.warehouses === 'object') {
+    const wh = {};
+    if (item.warehouses.dn === 'in_stock' || item.warehouses.dn === 'out_of_stock') wh.dn = item.warehouses.dn;
+    if (item.warehouses.bd === 'in_stock' || item.warehouses.bd === 'out_of_stock') wh.bd = item.warehouses.bd;
+    if (Object.keys(wh).length) out.warehouses = wh;
+  }
   if (item.name) out.name = item.name;
   if (item.brand) out.brand = item.brand;
   if (item.category) out.category = item.category;
@@ -346,7 +453,7 @@ export function toPublicOverlayItem(item, workerOrigin = '') {
   }
   if (item.group) out.group = item.group;
   if (Array.isArray(item.departments) && item.departments.length) out.departments = item.departments;
-  // NEVER include price, priceMode, note, or internal skuCode in public overlay.
+  // NEVER include price, priceMode, note, bdStockOverride, sheetSync, or internal skuCode in public overlay.
   return out;
 }
 
@@ -378,6 +485,13 @@ export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices 
       if (over.visible !== undefined) next.visible = over.visible !== false;
       if ((over.mode === 'custom' || over.stockMode === 'manual') && over.availability) {
         next.availability = over.availability;
+      }
+      if (over.warehouses && typeof over.warehouses === 'object') {
+        const baseWh = next.warehouses || {dn: next.availability === 'in_stock' ? 'in_stock' : 'out_of_stock', bd: 'out_of_stock'};
+        next.warehouses = {
+          dn: over.warehouses.dn === 'in_stock' || over.warehouses.dn === 'out_of_stock' ? over.warehouses.dn : baseWh.dn,
+          bd: over.warehouses.bd === 'in_stock' || over.warehouses.bd === 'out_of_stock' ? over.warehouses.bd : baseWh.bd,
+        };
       }
       for (const field of ['name', 'brand', 'category', 'spec', 'active', 'indication']) {
         if (over[field]) next[field] = over[field];
@@ -459,6 +573,264 @@ async function bumpOverlayMeta(storage) {
   const meta = {version: (prev.version || 0) + 1, updatedAt: new Date().toISOString()};
   await storage.put('seller:meta', meta);
   return meta;
+}
+
+async function getSheetSyncConfig(storage, env, {ensureSecret = false} = {}) {
+  const stored = (await storage.get('seller:sheet-sync:config')) || {};
+  const envUrl = cleanLine(env?.SHEET_SYNC_WEBHOOK_URL || '', 500);
+  const envSecret = cleanLine(env?.SHEET_SYNC_WEBHOOK_SECRET || '', 128);
+  let webhookUrl = stored.webhookUrl || envUrl || '';
+  let webhookSecret = stored.webhookSecret || envSecret || '';
+  if (!webhookSecret && ensureSecret) {
+    webhookSecret = randomHex(24);
+    await storage.put('seller:sheet-sync:config', {
+      ...stored,
+      webhookUrl,
+      webhookSecret,
+      autoSyncCustom: stored.autoSyncCustom !== false,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  return {
+    webhookUrl,
+    webhookSecret,
+    autoSyncCustom: stored.autoSyncCustom !== false,
+    updatedAt: stored.updatedAt || null,
+    lastTestAt: stored.lastTestAt || null,
+    lastTestOk: stored.lastTestOk ?? null,
+    lastTestMessage: stored.lastTestMessage || '',
+    source: stored.webhookUrl ? 'seller_center' : (envUrl ? 'worker_env' : 'none'),
+  };
+}
+
+function publicSheetSyncStatus(cfg) {
+  return {
+    configured: Boolean(cfg.webhookUrl && cfg.webhookSecret),
+    webhookUrl: cfg.webhookUrl || '',
+    hasSecret: Boolean(cfg.webhookSecret),
+    secretPreview: cfg.webhookSecret ? `${cfg.webhookSecret.slice(0, 6)}…${cfg.webhookSecret.slice(-4)}` : '',
+    autoSyncCustom: cfg.autoSyncCustom !== false,
+    updatedAt: cfg.updatedAt || null,
+    lastTestAt: cfg.lastTestAt || null,
+    lastTestOk: cfg.lastTestOk ?? null,
+    lastTestMessage: cfg.lastTestMessage || '',
+    dataSanSheetId: DATA_SAN_SHEET_ID,
+    dataSanUrl: DATA_SAN_SHEET_URL,
+    backupSheetId: DATA_SAN_BACKUP_SHEET_ID,
+    backupUrl: DATA_SAN_BACKUP_URL,
+  };
+}
+
+async function callSheetSyncWebhook(cfg, payload) {
+  if (!cfg.webhookUrl || !cfg.webhookSecret) {
+    throw new SellerError('Chưa cấu hình URL Apps Script ghi Data sàn trong mục Cài đặt & Đồng bộ.', 503);
+  }
+  const url = validateSheetWebhookUrl(cfg.webhookUrl);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'text/plain;charset=utf-8'},
+      body: JSON.stringify({
+        secret: cfg.webhookSecret,
+        dataSanSheetId: DATA_SAN_SHEET_ID,
+        backupSheetId: DATA_SAN_BACKUP_SHEET_ID,
+        ...payload,
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch (err) {
+    throw new SellerError(`Không kết nối được Google Apps Script ghi Data sàn (${err?.name || 'Lỗi mạng'}).`, 502);
+  }
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch {
+    if (/^\s*<!doctype html/i.test(text) || /<html/i.test(text)) {
+      throw new SellerError('Apps Script trả về trang HTML (hãy kiểm tra quyền triển khai Web App: Thực thi dưới tên "Tôi" và Quyền truy cập "Bất kỳ ai").', 502);
+    }
+    throw new SellerError(`Apps Script trả về phản hồi không hợp lệ (HTTP ${res.status}).`, 502);
+  }
+  if (!res.ok || data?.ok !== true) {
+    throw new SellerError(cleanLine(data?.error || `Google Sheet từ chối ghi dữ liệu (HTTP ${res.status}).`, 300), 502);
+  }
+  return data;
+}
+
+async function syncProductsToDriveSheet({
+  productIds,
+  storage,
+  state,
+  env,
+  fetchCatalogue,
+  workerOrigin = '',
+  overwriteExisting = true,
+  bdStockOverrides = null,
+  throwIfUnconfigured = true,
+}) {
+  const cfg = await getSheetSyncConfig(storage, env);
+  const now = new Date().toISOString();
+  const ids = [...new Set(productIds.map(validateProductId))];
+  if (!ids.length) return {ok: true, configured: Boolean(cfg.webhookUrl && cfg.webhookSecret), syncedCount: 0, results: [], items: []};
+
+  if (!cfg.webhookUrl || !cfg.webhookSecret) {
+    const pendingItems = [];
+    await state.blockConcurrencyWhile(async () => {
+      for (const id of ids) {
+        const existing = await storage.get('seller:item:' + id);
+        if (!existing) continue;
+        const updated = {
+          ...existing,
+          sheetSync: {
+            ...(existing.sheetSync || {}),
+            status: 'pending',
+            updatedAt: now,
+            error: 'Chưa kết nối Apps Script ghi Data sàn trong Cài đặt & Đồng bộ.',
+          },
+        };
+        await storage.put('seller:item:' + id, updated);
+        pendingItems.push(updated);
+      }
+    });
+    if (throwIfUnconfigured) {
+      throw new SellerError('Chưa kết nối Google Apps Script để ghi thẳng vào Data sàn. Vào mục "Cài đặt & Đồng bộ" để dán URL Web App (1 phút).', 503);
+    }
+    return {
+      ok: false,
+      configured: false,
+      status: 'pending',
+      syncedCount: 0,
+      pendingCount: pendingItems.length,
+      items: pendingItems,
+      message: 'Đã lưu lên website — đang chờ kết nối Apps Script trong Cài đặt & Đồng bộ để tự động ghi vào Data sàn.',
+    };
+  }
+
+  const [priceRecord, stockRecord, itemsMap] = await Promise.all([
+    storage.get('prices:current'),
+    storage.get('stocks:current'),
+    getAllSellerItems(storage),
+  ]);
+  let baseById = new Map();
+  const needsBase = ids.some(id => {
+    const it = itemsMap[id];
+    return !it || it.mode !== 'custom' || !it.name;
+  });
+  if (needsBase && typeof fetchCatalogue === 'function' && env.CATALOGUE_URL) {
+    try {
+      const baseList = await fetchCatalogue(env.CATALOGUE_URL);
+      baseById = new Map((baseList || []).map(p => [String(p.productId), p]));
+    } catch {}
+  }
+
+  const payloadItems = [];
+  for (const id of ids) {
+    const item = itemsMap[id] || null;
+    const base = baseById.get(id) || null;
+    if (!item && !base) continue;
+    const manualBd = bdStockOverrides && Object.hasOwn(bdStockOverrides, id)
+      ? validateOptionalBdStock(bdStockOverrides[id], null)
+      : null;
+    const row = buildSheetSyncPayloadItem(id, {
+      item,
+      base,
+      sheetPrices: priceRecord?.prices || {},
+      bdStocks: stockRecord?.bdStocks || {},
+      workerOrigin,
+      overwriteExisting,
+      bdStockOverride: manualBd,
+    });
+    if (!row.name) continue;
+    payloadItems.push(row);
+  }
+  if (!payloadItems.length) {
+    throw new SellerError('Không tìm thấy sản phẩm hợp lệ để đồng bộ lên Data sàn.');
+  }
+
+  let responseData;
+  try {
+    responseData = await callSheetSyncWebhook(cfg, {action: 'upsert', items: payloadItems});
+  } catch (err) {
+    const errMsg = err?.message || 'Lỗi đồng bộ Google Drive Data sàn.';
+    const failedItems = [];
+    await state.blockConcurrencyWhile(async () => {
+      for (const row of payloadItems) {
+        const existing = await storage.get('seller:item:' + row.productId);
+        if (!existing) continue;
+        const updated = {
+          ...existing,
+          sheetSync: {
+            ...(existing.sheetSync || {}),
+            status: 'error',
+            updatedAt: now,
+            error: cleanLine(errMsg, 260),
+          },
+        };
+        await storage.put('seller:item:' + row.productId, updated);
+        failedItems.push(updated);
+      }
+    });
+    if (throwIfUnconfigured) throw err;
+    return {
+      ok: false,
+      configured: true,
+      status: 'error',
+      syncedCount: 0,
+      items: failedItems,
+      error: errMsg,
+      message: `Đã lưu lên website, nhưng chưa ghi được vào Data sàn: ${errMsg}`,
+    };
+  }
+
+  const resById = new Map((Array.isArray(responseData.results) ? responseData.results : []).map(r => [String(r.productId), r]));
+  const updatedItems = [];
+  await state.blockConcurrencyWhile(async () => {
+    let stocksDirty = false;
+    const currentStocks = stockRecord?.bdStocks ? {...stockRecord.bdStocks} : {};
+    for (const row of payloadItems) {
+      const receipt = resById.get(row.productId) || {};
+      const existing = await storage.get('seller:item:' + row.productId);
+      if (existing) {
+        const updated = {
+          ...existing,
+          sheetSync: {
+            status: 'synced',
+            syncedAt: now,
+            updatedAt: now,
+            dataSanAction: cleanLine(receipt.dataSanAction || 'updated', 24),
+            dataSanRow: Number.isInteger(receipt.dataSanRow) ? receipt.dataSanRow : null,
+            backupAction: cleanLine(receipt.backupAction || 'updated', 24),
+            backupRow: Number.isInteger(receipt.backupRow) ? receipt.backupRow : null,
+            error: '',
+          },
+        };
+        await storage.put('seller:item:' + row.productId, updated);
+        updatedItems.push(updated);
+      }
+      if (Number.isInteger(row.bdStock) && row.bdStock >= 0 && currentStocks[row.productId] !== row.bdStock) {
+        currentStocks[row.productId] = row.bdStock;
+        stocksDirty = true;
+      }
+    }
+    if (stocksDirty) {
+      await storage.put('stocks:current', {
+        version: 1,
+        updatedAt: now,
+        count: Object.keys(currentStocks).length,
+        bdStocks: currentStocks,
+      });
+    }
+  });
+
+  return {
+    ok: true,
+    configured: true,
+    status: 'synced',
+    syncedCount: payloadItems.length,
+    syncedAt: now,
+    results: Array.isArray(responseData.results) ? responseData.results : [],
+    items: updatedItems,
+  };
 }
 
 function validatePoolItem(raw) {
@@ -629,7 +1001,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   }
 
   if (path === '/seller/bootstrap') {
-    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord] = await Promise.all([
+    const [priceRecord, stockRecord, itemsMap, draftEntries, poolEntries, meta, bannerRecord, sheetCfg] = await Promise.all([
       storage.get('prices:current'),
       storage.get('stocks:current'),
       getAllSellerItems(storage),
@@ -637,6 +1009,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       listPrefix(storage, 'seller:pool:'),
       storage.get('seller:meta'),
       storage.get('seller:banners'),
+      getSheetSyncConfig(storage, env),
     ]);
     let baseProducts = null;
     let catalogueError = null;
@@ -658,6 +1031,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       bdStocks: stockRecord?.bdStocks || {},
       bdStocksUpdatedAt: stockRecord?.updatedAt || null,
       minTotalStock: 10,
+      sheetSync: publicSheetSyncStatus(sheetCfg),
       overrides: itemsMap,
       drafts,
       poolCount: poolEntries.length,
@@ -665,6 +1039,125 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       bannersUpdatedAt: bannerRecord?.updatedAt || null,
       baseProducts,
       catalogueError,
+    });
+  }
+
+  if (path === '/seller/sheet-sync/config') {
+    const action = cleanLine(body?.action || 'get', 30);
+    if (action === 'get') {
+      const cfg = await getSheetSyncConfig(storage, env, {ensureSecret: true});
+      return json({ok: true, config: publicSheetSyncStatus(cfg), webhookSecret: cfg.webhookSecret});
+    }
+    if (action === 'generate_secret') {
+      const prev = await getSheetSyncConfig(storage, env);
+      const nextSecret = randomHex(24);
+      const updatedAt = new Date().toISOString();
+      const next = {
+        webhookUrl: prev.webhookUrl,
+        webhookSecret: nextSecret,
+        autoSyncCustom: prev.autoSyncCustom !== false,
+        updatedAt,
+        lastTestAt: null,
+        lastTestOk: null,
+        lastTestMessage: '',
+      };
+      await storage.put('seller:sheet-sync:config', next);
+      return json({ok: true, config: publicSheetSyncStatus(next), webhookSecret: nextSecret});
+    }
+    if (action === 'save') {
+      const prev = await getSheetSyncConfig(storage, env, {ensureSecret: true});
+      const webhookUrl = body?.webhookUrl !== undefined ? validateSheetWebhookUrl(body.webhookUrl) : prev.webhookUrl;
+      let webhookSecret = body?.webhookSecret !== undefined ? cleanLine(body.webhookSecret, 128) : prev.webhookSecret;
+      if (!webhookSecret) webhookSecret = prev.webhookSecret || randomHex(24);
+      if (webhookSecret.length < 16) throw new SellerError('Mã bảo mật đồng bộ Data sàn cần tối thiểu 16 ký tự.');
+      const autoSyncCustom = body?.autoSyncCustom !== undefined ? Boolean(body.autoSyncCustom) : prev.autoSyncCustom;
+      const updatedAt = new Date().toISOString();
+      const next = {
+        webhookUrl,
+        webhookSecret,
+        autoSyncCustom,
+        updatedAt,
+        lastTestAt: prev.lastTestAt,
+        lastTestOk: prev.lastTestOk,
+        lastTestMessage: prev.lastTestMessage,
+      };
+      let testResult = null;
+      if (body?.test === true && webhookUrl) {
+        try {
+          const ping = await callSheetSyncWebhook(next, {action: 'ping'});
+          next.lastTestAt = new Date().toISOString();
+          next.lastTestOk = true;
+          next.lastTestMessage = cleanLine(ping.message || `Kết nối thành công (${ping.dataSanRows ?? '?'} dòng Data sàn · ${ping.backupRows ?? '?'} dòng Backup 1)`, 240);
+          testResult = ping;
+        } catch (err) {
+          next.lastTestAt = new Date().toISOString();
+          next.lastTestOk = false;
+          next.lastTestMessage = cleanLine(err.message || 'Kiểm tra kết nối thất bại.', 240);
+          await storage.put('seller:sheet-sync:config', next);
+          throw err;
+        }
+      }
+      await storage.put('seller:sheet-sync:config', next);
+      return json({ok: true, config: publicSheetSyncStatus(next), webhookSecret, testResult});
+    }
+    if (action === 'test') {
+      const cfg = await getSheetSyncConfig(storage, env);
+      try {
+        const ping = await callSheetSyncWebhook(cfg, {action: 'ping'});
+        const next = {
+          ...cfg,
+          lastTestAt: new Date().toISOString(),
+          lastTestOk: true,
+          lastTestMessage: cleanLine(ping.message || `Kết nối thành công (${ping.dataSanRows ?? '?'} dòng Data sàn · ${ping.backupRows ?? '?'} dòng Backup 1)`, 240),
+        };
+        await storage.put('seller:sheet-sync:config', next);
+        return json({ok: true, config: publicSheetSyncStatus(next), testResult: ping});
+      } catch (err) {
+        const next = {
+          ...cfg,
+          lastTestAt: new Date().toISOString(),
+          lastTestOk: false,
+          lastTestMessage: cleanLine(err.message || 'Kiểm tra kết nối thất bại.', 240),
+        };
+        await storage.put('seller:sheet-sync:config', next);
+        throw err;
+      }
+    }
+    throw new SellerError('Hành động cấu hình Data sàn không hợp lệ.');
+  }
+
+  if (path === '/seller/sheet-sync/push') {
+    let ids = [];
+    if (body?.allCustom === true) {
+      const itemsMap = await getAllSellerItems(storage);
+      ids = Object.values(itemsMap)
+        .filter(it => it?.mode === 'custom' && (body?.forceAll === true || it.sheetSync?.status !== 'synced'))
+        .map(it => it.productId);
+      if (!ids.length) {
+        return json({ok: true, syncedCount: 0, results: [], items: [], message: 'Tất cả sản phẩm tự thêm đều đã được đồng bộ lên Data sàn.'});
+      }
+    } else {
+      ids = Array.isArray(body?.productIds) ? body.productIds : (body?.productId ? [body.productId] : []);
+      if (!ids.length || ids.length > MAX_BULK_ITEMS) {
+        throw new SellerError(`Cần chọn từ 1 đến ${MAX_BULK_ITEMS} sản phẩm để đẩy lên Data sàn.`);
+      }
+    }
+    const syncRes = await syncProductsToDriveSheet({
+      productIds: ids,
+      storage,
+      state,
+      env,
+      fetchCatalogue,
+      workerOrigin,
+      overwriteExisting: body?.overwriteExisting !== false,
+      bdStockOverrides: body?.bdStockOverrides && typeof body.bdStockOverrides === 'object' ? body.bdStockOverrides : null,
+      throwIfUnconfigured: true,
+    });
+    const meta = (await storage.get('seller:meta')) || {version: 0, updatedAt: null};
+    return json({
+      ...syncRes,
+      overlayVersion: meta.version,
+      overlayUpdatedAt: meta.updatedAt,
     });
   }
 
@@ -690,7 +1183,33 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       const meta = await bumpOverlayMeta(storage);
       return {item, meta};
     });
-    return json({ok: true, item: result.item, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+    const cfg = await getSheetSyncConfig(storage, env);
+    const shouldSyncSheet = body?.syncToSheet === true || (result.item.mode === 'custom' && body?.syncToSheet !== false && cfg.autoSyncCustom !== false);
+    let sheetSyncResult = null;
+    let finalItem = result.item;
+    if (shouldSyncSheet) {
+      sheetSyncResult = await syncProductsToDriveSheet({
+        productIds: [result.item.productId],
+        storage,
+        state,
+        env,
+        fetchCatalogue,
+        workerOrigin,
+        overwriteExisting: body?.overwriteSheet !== false,
+        bdStockOverrides: body?.bdStockOverride !== undefined && body?.bdStockOverride !== '' && body?.bdStockOverride !== null
+          ? {[result.item.productId]: body.bdStockOverride}
+          : null,
+        throwIfUnconfigured: false,
+      });
+      if (sheetSyncResult?.items?.[0]) finalItem = sheetSyncResult.items[0];
+    }
+    return json({
+      ok: true,
+      item: finalItem,
+      sheetSyncResult,
+      overlayVersion: result.meta.version,
+      overlayUpdatedAt: result.meta.updatedAt,
+    });
   }
 
   if (path === '/seller/product/reset') {
@@ -721,7 +1240,38 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         const meta = await bumpOverlayMeta(storage);
         return {saved, meta};
       });
-      return json({ok: true, count: result.saved.length, items: result.saved, overlayVersion: result.meta.version, overlayUpdatedAt: result.meta.updatedAt});
+      const cfg = await getSheetSyncConfig(storage, env);
+      const idsToSync = body?.syncToSheet === true
+        ? result.saved.map(it => it.productId)
+        : (body?.syncToSheet !== false && cfg.autoSyncCustom !== false)
+          ? result.saved.filter(it => it.mode === 'custom').map(it => it.productId)
+          : [];
+      let sheetSyncResult = null;
+      let finalItems = result.saved;
+      if (idsToSync.length) {
+        sheetSyncResult = await syncProductsToDriveSheet({
+          productIds: idsToSync,
+          storage,
+          state,
+          env,
+          fetchCatalogue,
+          workerOrigin,
+          overwriteExisting: body?.overwriteSheet !== false,
+          throwIfUnconfigured: false,
+        });
+        if (Array.isArray(sheetSyncResult?.items) && sheetSyncResult.items.length) {
+          const updatedMap = new Map(sheetSyncResult.items.map(it => [it.productId, it]));
+          finalItems = result.saved.map(it => updatedMap.get(it.productId) || it);
+        }
+      }
+      return json({
+        ok: true,
+        count: finalItems.length,
+        items: finalItems,
+        sheetSyncResult,
+        overlayVersion: result.meta.version,
+        overlayUpdatedAt: result.meta.updatedAt,
+      });
     }
 
     const ids = Array.isArray(body?.productIds) ? [...new Set(body.productIds.map(validateProductId))] : [];

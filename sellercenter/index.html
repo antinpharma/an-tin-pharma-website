@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#ea5a2a">
   <title>An Tín Pharma — Seller Center</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261220-warehouses-banners-1">
+  <link rel="stylesheet" href="styles.css?v=20261220-sheet-sync-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -238,6 +238,7 @@
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="out_of_stock">⏸ Tạm hết</button>
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="hidden">✕ Ngưng bán (Ẩn)</button>
                   <button class="btn btn-sm btn-outline" type="button" data-bulk="adjust_price">% Đổi giá</button>
+                  <button class="btn btn-sm btn-outline" type="button" data-bulk="push_sheet">☁ Ghi lên Data sàn</button>
                   <button class="btn btn-sm btn-danger-outline" type="button" data-bulk="reset">↺ Khôi phục Sheet</button>
                 </div>
                 <div id="bulkMisaButtons" class="bulk-buttons" hidden>
@@ -251,6 +252,17 @@
                 <button class="btn btn-outline" type="button" data-view-jump="import">↑ Nhập hàng loạt</button>
                 <button class="btn btn-primary" type="button" data-action="new-product">+ Thêm sản phẩm</button>
               </div>
+            </div>
+          </div>
+
+          <div id="pendingSheetSyncBanner" class="pending-sync-banner" hidden>
+            <div class="pending-sync-text">
+              <strong id="pendingSheetSyncTitle">Có sản phẩm tự thêm chưa đồng bộ vào Google Drive Data sàn</strong>
+              <span id="pendingSheetSyncDesc">Bấm đồng bộ để ghi đầy đủ sang bảng Data sàn &amp; Backup 1.</span>
+            </div>
+            <div class="row-actions">
+              <button id="syncPendingSheetBtn" type="button" class="btn btn-primary btn-sm">☁ Đồng bộ lên Data sàn ngay</button>
+              <button id="openSheetSyncSettingsBtn" type="button" class="btn btn-outline btn-sm" data-view-jump="settings">⚙ Cấu hình Drive</button>
             </div>
           </div>
 
@@ -407,12 +419,33 @@
               <section id="sec-sales" class="card editor-card">
                 <div class="card-head">
                   <div>
-                    <h2>Thông tin bán hàng</h2>
-                    <small class="muted">Giá bán được bảo vệ riêng tư (chỉ hiển thị cho khách đã đăng nhập trên antinpharma.vn).</small>
+                    <h2>Thông tin bán hàng &amp; Chế độ Ghi đè</h2>
+                    <small class="muted">Bạn có thể chỉnh tay tự do hoặc ghi đè mọi thông tin của tất cả sản phẩm, đồng thời chọn ghi ngược lên Google Drive Data sàn.</small>
                   </div>
                 </div>
 
-                <div class="field">
+                <!-- CONTROL MODE TOGGLE (ALL PRODUCTS) -->
+                <div class="field" id="controlModePanel">
+                  <label>Chế độ kiểm soát sản phẩm</label>
+                  <div class="control-mode-grid">
+                    <label class="control-mode-card" id="controlModeAutoCard">
+                      <input type="radio" name="editControlMode" value="auto">
+                      <span>
+                        <strong>🤖 Tự động theo Data sàn</strong>
+                        <small>Tự động nhận giá, tồn 2 kho và thông tin mỗi ngày từ Google Sheet 11h17</small>
+                      </span>
+                    </label>
+                    <label class="control-mode-card">
+                      <input type="radio" name="editControlMode" value="manual" checked>
+                      <span>
+                        <strong>✍️ Tự chỉnh tay / Ghi đè tùy ý</strong>
+                        <small>Chỉnh tự do mọi trường (tên, giá, trạng thái, 2 kho, mô tả, ảnh) — không bị Sheet 11h17 ghi đè ngược</small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field mt-16">
                   <label>Trạng thái bán hàng trên website <span class="req">*</span></label>
                   <div class="status-radio-grid">
                     <label class="status-radio-card">
@@ -454,7 +487,7 @@
                   </div>
 
                   <div class="field" id="syncControlBox" hidden>
-                    <label>Chế độ đồng bộ với Google Sheet 11h17</label>
+                    <label>Khóa chi tiết với Google Sheet 11h17</label>
                     <div class="sync-check-stack">
                       <label class="inline-check">
                         <input id="fManualPrice" type="checkbox" checked>
@@ -462,10 +495,59 @@
                       </label>
                       <label class="inline-check">
                         <input id="fManualStock" type="checkbox" checked>
-                        <span>Khóa trạng thái hàng (không bị Check Daily ghi đè)</span>
+                        <span>Khóa trạng thái hàng &amp; 2 kho (không bị Check Daily ghi đè)</span>
                       </label>
                     </div>
-                    <small class="field-hint">Bỏ tích nếu bạn muốn sản phẩm này tự động nhận lại giá hoặc tồn kho từ Google Sheet hằng ngày.</small>
+                    <small class="field-hint">Bỏ tích nếu muốn phần đó nhận lại tự động từ Google Sheet hằng ngày.</small>
+                  </div>
+
+                  <div class="field span-2" id="warehouseOverrideBox">
+                    <label>Tùy chỉnh trạng thái 2 kho hiển thị trên website <span class="opt">(tùy chọn)</span></label>
+                    <div class="warehouse-override-grid">
+                      <div class="field">
+                        <label for="fWhDn" style="font-weight:600;font-size:12.5px">Kho Đà Nẵng (MISA − BD)</label>
+                        <select id="fWhDn">
+                          <option value="auto">Tự động theo tồn MISA − BD</option>
+                          <option value="in_stock">Chỉnh tay: Còn hàng tại Đà Nẵng</option>
+                          <option value="out_of_stock">Chỉnh tay: Hết hàng tại Đà Nẵng</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="fWhBd" style="font-weight:600;font-size:12.5px">Kho BD (Thuocsi Miền Nam)</label>
+                        <select id="fWhBd">
+                          <option value="auto">Tự động theo tồn sàn BD</option>
+                          <option value="in_stock">Chỉnh tay: Còn hàng tại BD</option>
+                          <option value="out_of_stock">Chỉnh tay: Hết hàng tại BD</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- DRIVE DATA SAN SYNC BOX -->
+                  <div class="field span-2">
+                    <div class="drive-sync-box" id="driveSheetSyncBox">
+                      <div class="drive-sync-head">
+                        <div>
+                          <strong>☁ Cập nhật vào Google Drive Data sàn</strong>
+                          <span id="editorSheetSyncStatus" class="sheet-sync-chip">Sẵn sàng</span>
+                        </div>
+                        <div class="drive-sync-links">
+                          <a href="https://docs.google.com/spreadsheets/d/1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU/edit" target="_blank" rel="noopener noreferrer">Mở Data sàn ↗</a>
+                          <a href="https://docs.google.com/spreadsheets/d/1AlreWSLbHiXHGP9BqdMH1WC_wVyEbV3pRREXVuD3r9k/edit" target="_blank" rel="noopener noreferrer">Mở Backup 1 ↗</a>
+                        </div>
+                      </div>
+                      <label class="inline-check" style="margin-top:6px">
+                        <input id="fSyncToSheet" type="checkbox" checked>
+                        <span id="fSyncToSheetLabel">Tự động ghi đầy đủ vào Google Drive Data sàn (tab <code>check</code>) &amp; Backup 1 (Hoạt chất, Chỉ định, Ảnh) khi lưu</span>
+                      </label>
+                      <div class="drive-sync-extra" id="driveSyncExtraRow">
+                        <div class="field">
+                          <label for="fBdStockOverride" style="font-weight:600;font-size:12.5px">Số tồn BD (cột G Data sàn) khi ghi lên Drive <span class="opt">(để trống = giữ nguyên hiện tại)</span></label>
+                          <input id="fBdStockOverride" type="number" min="0" max="100000000" step="1" placeholder="VD: 0 hoặc 25">
+                        </div>
+                        <small id="driveSyncHint" class="field-hint">Hàng tự thêm tay sẽ tự động tích sẵn ghi vào Data sàn; sản phẩm đã có trên Sheet có thể tích để ghi đè ngược vào Google Drive tùy ý.</small>
+                      </div>
+                    </div>
                   </div>
 
                   <div class="field span-2">
@@ -634,6 +716,10 @@
                 <label class="inline-check">
                   <input id="optImportPriceManual" type="checkbox" checked>
                   <span>Khóa giá &amp; trạng thái theo file nhập</span>
+                </label>
+                <label class="inline-check">
+                  <input id="optImportSyncSheet" type="checkbox" checked>
+                  <span>☁ Tự động ghi sản phẩm mới vào Google Drive Data sàn</span>
                 </label>
                 <button id="importPublishBtn" class="btn btn-primary" type="button">
                   🚀 Đăng bán / Cập nhật ngay lên antinpharma.vn
@@ -846,10 +932,60 @@
           <div class="page-head">
             <div>
               <h1>Cài đặt &amp; Đồng bộ</h1>
-              <p class="subtitle">Quản lý mật khẩu quản trị Seller Center và theo dõi luồng đồng bộ Google Sheets.</p>
+              <p class="subtitle">Kết nối ghi tự động vào Google Drive Data sàn, quản lý mật khẩu quản trị và theo dõi luồng đồng bộ.</p>
             </div>
           </div>
-          <div class="dashboard-two-col">
+
+          <div class="card settings-full-card" id="sheetSyncSettingsCard">
+            <div class="card-head">
+              <div>
+                <h2>☁ Đồng bộ trực tiếp vào Google Drive Data sàn &amp; Backup 1</h2>
+                <small class="muted">Mỗi khi bạn thêm sản phẩm thủ công (hoặc bấm Ghi lên Data sàn cho bất kỳ sản phẩm nào), hệ thống sẽ ghi đầy đủ cột A–J vào <strong>Data sàn</strong> và <strong>Data sàn backup 1</strong>.</small>
+              </div>
+              <span id="cfgSheetStatusBadge" class="pill pill-amber">Chưa kết nối</span>
+            </div>
+            <form id="sheetSyncConfigForm" class="form-stack p-20">
+              <div class="form-grid-2">
+                <div class="field span-2">
+                  <label for="cfgSheetWebhookUrl">URL Google Apps Script Web App (ghi vào Data sàn)</label>
+                  <input id="cfgSheetWebhookUrl" type="url" maxlength="500" placeholder="https://script.google.com/macros/s/.../exec">
+                  <small class="field-hint">Tạo 1 lần duy nhất từ file <a href="https://docs.google.com/spreadsheets/d/1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU/edit" target="_blank" rel="noopener noreferrer">Data sàn ↗</a> → Tiện ích mở rộng → Apps Script → Triển khai Web App (Thực thi: Tôi, Quyền truy cập: Bất kỳ ai).</small>
+                </div>
+                <div class="field">
+                  <label for="cfgSheetWebhookSecret">Mã bảo mật kết nối (SYNC_SECRET)</label>
+                  <div class="input-with-btn">
+                    <input id="cfgSheetWebhookSecret" type="text" readonly maxlength="128" placeholder="Tự động tạo…">
+                    <button id="genSheetSecretBtn" type="button" class="btn btn-outline btn-sm">🎲 Tạo mới</button>
+                  </div>
+                  <small class="field-hint">Đã nhúng sẵn trong đoạn mã Apps Script khi bạn bấm “Sao chép mã Apps Script”.</small>
+                </div>
+                <div class="field" style="justify-content:center">
+                  <label class="inline-check" style="margin-top:18px">
+                    <input id="cfgAutoSyncCustom" type="checkbox" checked>
+                    <span><strong>Tự động ghi vào Data sàn</strong> ngay khi tôi tự thêm sản phẩm mới</span>
+                  </label>
+                  <div id="cfgSheetLastTest" class="muted-sm" style="margin-top:6px"></div>
+                </div>
+              </div>
+              <p id="sheetSyncFeedback" class="form-feedback" role="status" hidden></p>
+              <div class="row-actions" style="flex-wrap:wrap;gap:10px">
+                <button id="saveSheetSyncBtn" type="submit" class="btn btn-primary">🔌 Lưu &amp; Kiểm tra kết nối</button>
+                <button id="copyAppsScriptBtn" type="button" class="btn btn-outline">📋 Sao chép mã Apps Script (Code.gs)</button>
+                <button id="syncAllCustomToSheetBtn" type="button" class="btn btn-outline">☁ Đồng bộ tất cả hàng tự thêm lên Data sàn</button>
+              </div>
+              <details class="apps-script-guide">
+                <summary>Hướng dẫn cài đặt Google Apps Script (1 phút — chỉ làm 1 lần duy nhất)</summary>
+                <ol>
+                  <li>Bấm nút <strong>📋 Sao chép mã Apps Script (Code.gs)</strong> ở trên (đã điền sẵn mã bảo mật và đúng ID file <code>Data sàn</code> + <code>Backup 1</code>).</li>
+                  <li>Mở <a href="https://docs.google.com/spreadsheets/d/1TEOQde1O0JoikDJJnIbe6sdpGl3GL76kJf1hQ_MapCU/edit" target="_blank" rel="noopener noreferrer">Google Sheet Data sàn ↗</a> → menu <strong>Tiện ích mở rộng (Extensions) → Apps Script</strong>.</li>
+                  <li>Xóa code mẫu trong <code>Code.gs</code>, dán đoạn mã vừa sao chép vào rồi bấm <strong>Lưu (Ctrl+S)</strong>.</li>
+                  <li>Bấm <strong>Triển khai (Deploy) → Tùy chọn triển khai mới → Ứng dụng web (Web app)</strong> → chọn Thực thi dưới tên: <strong>Tôi (Me)</strong>, Ai có quyền truy cập: <strong>Bất kỳ ai (Anyone)</strong> → cấp quyền Google → sao chép URL <code>https://script.google.com/macros/s/.../exec</code> dán vào ô trên rồi bấm <strong>Lưu &amp; Kiểm tra kết nối</strong>.</li>
+                </ol>
+              </details>
+            </form>
+          </div>
+
+          <div class="dashboard-two-col mt-16">
             <div class="card">
               <div class="card-head"><h2>Đổi mật khẩu quản trị</h2></div>
               <form id="changePasswordForm" class="form-stack p-20">
@@ -989,6 +1125,6 @@
   <script src="config.js?v=20261215-1"></script>
   <script src="https://antinpharma.vn/product-groups.js?v=20261215-sellercenter-1"></script>
   <script src="https://antinpharma.vn/product-departments.js?v=20261215-sellercenter-1"></script>
-  <script type="module" src="app.js?v=20261220-warehouses-banners-1"></script>
+  <script type="module" src="app.js?v=20261220-sheet-sync-1"></script>
 </body>
 </html>
