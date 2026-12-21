@@ -75,6 +75,17 @@ function stripAccents(s=''){
 function esc(s){
   return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
+function safeImageUrl(raw){
+  const v=String(raw||'').trim();
+  if(!v) return '';
+  if(/^images\/[A-Za-z0-9._/-]+$/.test(v) && !v.includes('..')) return v;
+  if(/^\/media\/[a-f0-9]{24}\.(?:webp|jpg|png|gif|avif)$/.test(v)) return v;
+  try{
+    const parsed=new URL(v);
+    if(parsed.protocol==='https:' && !parsed.username && !parsed.password) return parsed.href;
+  }catch{}
+  return '';
+}
 function categoryKind(category=''){
   const key=stripAccents(category).trim().toLowerCase();
   if(key==='thuoc ke don') return 'rx';
@@ -155,19 +166,22 @@ async function loadPrivatePrices(){
   const seq=++priceRequestSeq;
   const authHeaders=window.AntinAccount?.headers?.()||{};
   const authToken=authHeaders.Authorization||'';
-  if(!authToken || !CONFIG.ORDER_API_URL){
+  const hasSession=Boolean(authToken || window.AntinAccount?.hasToken?.());
+  if(!hasSession || !CONFIG.ORDER_API_URL){
     privatePrices=null; privatePricesToken=''; priceState='locked'; syncPriceSlots(); return;
   }
-  privatePricesToken=authToken;
+  const sessionMarker=authToken || (window.AntinAccount?.profile?.id ? 'cookie:'+window.AntinAccount.profile.id : 'cookie');
+  privatePricesToken=sessionMarker;
   priceState='loading';
   if(isSignedIn()) syncPriceSlots();
   const url=new URL('/prices',CONFIG.ORDER_API_URL).href;
+  const creds=window.AntinAccount?.credentials?.()||'omit';
   for(let attempt=0;attempt<2;attempt++){
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
     try{
       const response=await fetch(url,{
-        method:'POST',headers:{'Content-Type':'application/json',Authorization:authToken},
-        body:'{}',credentials:'omit',redirect:'error',signal:controller.signal
+        method:'POST',headers:{'Content-Type':'application/json',...(authToken?{Authorization:authToken}:{})},
+        body:'{}',credentials:creds,redirect:'error',signal:controller.signal
       });
       const data=await response.json().catch(()=>null);
       if(seq!==priceRequestSeq) return;
@@ -272,14 +286,17 @@ function totalLabel(rows){
   return summary.unknown===rows.length && rows.length ? 'Liên hệ' : money(summary.amount);
 }
 function productImage(p,priority=false,compact=false){
-  const source=p.imageThumb||p.image;
+  const thumb=safeImageUrl(p.imageThumb);
+  const full=safeImageUrl(p.image);
+  const retina=safeImageUrl(p.imageRetina);
+  const source=thumb||full;
   if(!source) return '<span class="image-placeholder">Ảnh sản phẩm</span>';
-  const fallback=p.image&&source!==p.image?` data-full-src="${esc(p.image)}"`:'';
+  const fallback=full&&source!==full?` data-full-src="${esc(full)}"`:'';
   if(compact){
     return `<img src="${esc(source)}"${fallback} alt="${esc(p.name)}" width="64" height="64" loading="lazy" decoding="async">`;
   }
-  const variants=p.imageThumb&&p.imageRetina
-    ? ` srcset="${esc(p.imageThumb)} 320w, ${esc(p.imageRetina)} 640w" sizes="(max-width:640px) 44vw, (max-width:1240px) 24vw, 220px"`
+  const variants=thumb&&retina
+    ? ` srcset="${esc(thumb)} 320w, ${esc(retina)} 640w" sizes="(max-width:640px) 44vw, (max-width:1240px) 24vw, 220px"`
     : '';
   const eager=priority==='high'||priority==='eager'||priority===true;
   const fp=priority==='high'?' fetchpriority="high"':'';
@@ -830,9 +847,14 @@ function resolveCategoryName(raw){
 function applyBannerAction(type,val,fallbackBrand=''){
   const targetVal=String(val||'').trim();
   const brandHint=String(fallbackBrand||'').trim();
-  if(type==='url' && /^https:\/\//i.test(targetVal)){
-    window.open(targetVal,'_blank','noopener,noreferrer');
-    return;
+  if(type==='url'){
+    try{
+      const parsed=new URL(targetVal);
+      if(parsed.protocol==='https:' && !parsed.username && !parsed.password){
+        window.open(parsed.href,'_blank','noopener,noreferrer');
+        return;
+      }
+    }catch{}
   }
   if(type==='zalo'){
     if(CONFIG.ZALO_URL) window.open(CONFIG.ZALO_URL,'_blank','noopener,noreferrer');
@@ -906,13 +928,14 @@ function renderBrandAds(){
   }
   slidesEl.innerHTML=slides.map((b,idx)=>{
     const theme=['teal','navy','emerald','amber','rose'].includes(b.theme)?b.theme:'teal';
-    const hasImg=Boolean(b.image);
+    const bannerImg=safeImageUrl(b.image);
+    const hasImg=Boolean(bannerImg);
     const hasCopy=Boolean(b.title||b.subtitle||b.badge);
     const count=b.brand && brandCounts.has(b.brand) ? `${brandCounts.get(b.brand)} sản phẩm` : 'Chính hãng tại An Tín';
     const actionAttrs=`data-ad-type="${esc(b.linkType||'brand')}" data-ad-val="${esc(b.linkValue||b.brand||'')}" data-ad-brand="${esc(b.brand||'')}"`;
     if(hasImg){
       return `<article class="ad-slide has-image ${hasCopy?'':'image-only'} theme-${theme}" ${actionAttrs} aria-label="Banner ${idx+1}">
-        <img class="ad-slide-bg" src="${esc(b.image)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}" decoding="async" fetchpriority="${idx===0?'high':'low'}">
+        <img class="ad-slide-bg" src="${esc(bannerImg)}" alt="${esc(b.title||b.brand||'Quảng cáo hãng dược')}" loading="${idx===0?'eager':'lazy'}" decoding="async" fetchpriority="${idx===0?'high':'low'}">
         <div class="ad-slide-content">
           ${b.badge?`<span class="ad-slide-kicker">${esc(b.badge)}</span>`:''}
           ${b.title?`<h2 class="ad-slide-title">${esc(b.title)}</h2>`:''}
@@ -1130,7 +1153,7 @@ async function sendDirectOrder(event){
   try{
     requestId=await orderAttempt(payload);
     const response=await fetch(CONFIG.ORDER_API_URL,{
-      method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},body:JSON.stringify({requestId,...payload}),signal:controller.signal,credentials:'omit',redirect:'error'
+      method:'POST',headers:{'Content-Type':'application/json',...window.AntinAccount.headers()},body:JSON.stringify({requestId,...payload}),signal:controller.signal,credentials:window.AntinAccount?.credentials?.()||'omit',redirect:'error'
     });
     const result=await response.json().catch(()=>({}));
     if(!response.ok || result.ok!==true || result.requestId!==requestId){
@@ -1320,7 +1343,7 @@ function openProductDetail(key){
   const out=p.availability==='out_of_stock';
   const group=GROUPS.groupFor(p);
   const depts=DEPARTMENTS.departmentsFor(p);
-  const fullImg=p.image||p.imageRetina||p.imageThumb;
+  const fullImg=safeImageUrl(p.image)||safeImageUrl(p.imageRetina)||safeImageUrl(p.imageThumb);
   body.innerHTML=`
     <div class="pdp-grid">
       <div class="pdp-media" id="pdpMedia" title="Bấm để phóng to / thu nhỏ ảnh">
@@ -2000,8 +2023,8 @@ window.addEventListener('antin-account-changed',event=>{
   resetOrderFeedback();
   if(PRIVATE_PRICES){
     if(nextId){
-      const curAuth=window.AntinAccount?.headers?.().Authorization||'';
-      const samePriceAuth=Boolean(curAuth) && curAuth===privatePricesToken && (priceState==='ready' || priceState==='loading');
+      const curAuth=window.AntinAccount?.headers?.().Authorization || ('cookie:'+nextId);
+      const samePriceAuth=Boolean(curAuth) && (curAuth===privatePricesToken || (privatePricesToken==='cookie' && curAuth==='cookie:'+nextId)) && (priceState==='ready' || priceState==='loading');
       if(!samePriceAuth && (switched || (!privatePrices && priceState!=='loading'))) void loadPrivatePrices();
       else syncPriceSlots();
     }else{

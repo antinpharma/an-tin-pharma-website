@@ -9,6 +9,7 @@
     document.querySelector('.filter-toggle[aria-expanded="true"]')?.click();
     if(!$(id).open)$(id).showModal();
     document.body.classList.add('service-open');
+    if(id==='feedbackDialog')window.AntinTurnstile?.mount?.('feedbackTurnstile','feedback');
   }
   for(const id of ['orderHistoryDialog','feedbackDialog'])$(id).addEventListener('close',()=>{
     if(!$('orderHistoryDialog').open&&!$('feedbackDialog').open)document.body.classList.remove('service-open');
@@ -16,10 +17,10 @@
   });
   document.querySelectorAll('[data-close-service]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.closeService).close()));
   async function request(path,body,timeoutMs=20000){
-    const auth=window.AntinAccount.headers(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+    const auth=window.AntinAccount.headers(),creds=window.AntinAccount.credentials?.()||'omit',controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
     try{
       const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json',...auth},
-        credentials:'omit',redirect:'error',body:JSON.stringify(body),signal:controller.signal});
+        credentials:creds,redirect:'error',body:JSON.stringify(body),signal:controller.signal});
       const result=await response.json().catch(()=>({}));
       if(!response.ok||result.ok!==true){
         if(response.status===401&&window.AntinAccount.headers().Authorization===auth.Authorization)window.AntinAccount.expire();
@@ -74,18 +75,29 @@
     $('newFeedback').hidden=!feedbackSent;
   }
   $('feedbackToggle').addEventListener('click',async()=>{await window.AntinAccount.ready;if(!feedbackBusy&&!feedbackSent)fillContact();open('feedbackDialog');});
-  $('newFeedback').addEventListener('click',()=>{feedbackSent=false;attempt=null;$('feedbackForm').reset();fillContact();feedbackControls();$('feedbackStatus').textContent='';$('feedbackMessage').focus();});
+  $('newFeedback').addEventListener('click',()=>{feedbackSent=false;attempt=null;$('feedbackForm').reset();fillContact();feedbackControls();$('feedbackStatus').textContent='';window.AntinTurnstile?.reset?.('feedbackTurnstile');$('feedbackMessage').focus();});
   $('feedbackForm').addEventListener('submit',async event=>{
     event.preventDefault();if(feedbackBusy||feedbackSent)return;
     const content={kind:$('feedbackKind').value,message:$('feedbackMessage').value.trim(),customer:{name:$('feedbackName').value.trim(),phone:$('feedbackPhone').value.trim()}};
     if(content.message.length<10){$('feedbackStatus').textContent='Vui lòng nhập ít nhất 10 ký tự.';return;}
+    let tsToken='';
+    if(window.AntinTurnstile?.enabled?.()){
+      tsToken=window.AntinTurnstile.getToken('feedbackTurnstile');
+      if(!tsToken){
+        window.AntinTurnstile.mount('feedbackTurnstile','feedback');
+        $('feedbackStatus').dataset.error='true';
+        $('feedbackStatus').textContent='Vui lòng chờ hoặc hoàn tất xác minh bảo mật phía trên rồi gửi lại.';
+        return;
+      }
+    }
     const identity=window.AntinAccount.profile?.id||'',fingerprint=JSON.stringify([identity,content]);
     if(attempt?.fingerprint!==fingerprint)attempt={fingerprint,id:crypto.randomUUID()};
     const requestId=attempt.id;
     const epoch=feedbackEpoch;
     feedbackBusy=true;feedbackControls();$('feedbackStatus').textContent='Đang gửi đến AnTinpharma Bot…';$('feedbackStatus').dataset.error='false';
     try{
-      const result=await request('/feedback',{...content,requestId});
+      const payload={...content,requestId,...(tsToken?{'cf-turnstile-response':tsToken}:{})};
+      const result=await request('/feedback',payload);
       if(epoch!==feedbackEpoch)return;
       if(result.requestId!==requestId)throw Error();
       feedbackSent=true;$('feedbackStatus').textContent='Đã gửi đến AnTinpharma Bot. Cảm ơn bạn! Mã góp ý: '+requestId;
@@ -93,7 +105,7 @@
       if(epoch!==feedbackEpoch)return;
       $('feedbackStatus').dataset.error='true';
       $('feedbackStatus').textContent=(error.status?error.message:'Chưa xác nhận được kết quả gửi. Bạn có thể thử lại cùng nội dung hoặc liên hệ Zalo.')+' Mã góp ý: '+requestId;
-    }finally{feedbackBusy=false;feedbackControls();}
+    }finally{feedbackBusy=false;feedbackControls();window.AntinTurnstile?.reset?.('feedbackTurnstile');}
   });
   window.addEventListener('antin-account-changed',()=>{
     historyEpoch++;loading=false;cursor=null;$('orderHistoryList').replaceChildren();

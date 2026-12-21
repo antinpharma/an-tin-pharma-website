@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import worker,{OrderReceiver,validateOrder,readCatalogue,buildMessages,validatePriceMap,checkPriceScale} from './orders.mjs';
+import worker,{OrderReceiver,validateOrder,readCatalogue,buildMessages,validatePriceMap,checkPriceScale,normalizeClientIp,verifyTurnstile} from './orders.mjs';
 
 const id='e387f966-064c-4fd5-8f6b-85ea1dc21ac6';
 const body=()=>({requestId:id,customer:{name:'Khách thử',phone:'0905561550'},items:[{productId:'1146',quantity:2}]});
@@ -335,4 +335,112 @@ test('private price store validates auth, format, 1000x guard, and serves prices
   assert.equal((await worker.fetch(new Request('https://worker.test/admin/prices',{method:'POST',headers:{Authorization:'Bearer '+priceKey},body:JSON.stringify({prices:bumpedPrices})}),fullEnv)).status,200);
   const refreshed=await (await worker.fetch(new Request('https://worker.test/prices',{method:'POST',headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+'a'.repeat(64)},body:'{}'}),fullEnv)).json();
   assert.equal(refreshed.prices['1146'],'120.000đ');
+});
+
+test('IPv6 /64 normalization, security headers, Turnstile siteverify, HttpOnly cookies, and per-account order limits',async t=>{
+  // 1. IPv6 addresses in the same /64 collapse to one rate-limit key; IPv4 stays exact.
+  assert.equal(normalizeClientIp('203.0.113.5'), '203.0.113.5');
+  assert.equal(normalizeClientIp('::ffff:203.0.113.5'), '203.0.113.5');
+  assert.equal(normalizeClientIp('2001:db8:abcd:12::1'), normalizeClientIp('2001:db8:abcd:12:ffff:ffff:ffff:9999'));
+  assert.notEqual(normalizeClientIp('2001:db8:abcd:12::1'), normalizeClientIp('2001:db8:abcd:13::1'));
+
+  // 2. Turnstile fails closed on missing token, wrong action, wrong hostname, or upstream error; passes when valid.
+  const tsEnv = {TURNSTILE_SECRET: 'test-ts-secret', TURNSTILE_HOSTNAMES: 'antinpharma.vn,antinpharma.github.io'};
+  await assert.rejects(() => verifyTurnstile(tsEnv, {token: '', action: 'register', remoteip: '1.2.3.4'}), /xác minh/i);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({success: true, action: 'wrong', hostname: 'antinpharma.vn'}));
+  await assert.rejects(() => verifyTurnstile(tsEnv, {token: 'tok', action: 'register', remoteip: '1.2.3.4'}), /chưa hợp lệ/i);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({success: true, action: 'register', hostname: 'evil.test'}));
+  await assert.rejects(() => verifyTurnstile(tsEnv, {token: 'tok', action: 'register', remoteip: '1.2.3.4'}), /chưa hợp lệ/i);
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('network down'); });
+  await assert.rejects(() => verifyTurnstile(tsEnv, {token: 'tok', action: 'register', remoteip: '1.2.3.4'}), /Chưa xác minh/i);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({success: true, action: 'register', hostname: 'antinpharma.vn'}));
+  await verifyTurnstile(tsEnv, {token: 'tok', action: 'register', remoteip: '1.2.3.4'});
+
+  // 3. HttpOnly cookie authMode strips token from JSON, sets __Host-antin_session, authenticates /prices via Cookie, and clears on logout.
+  const tokenHex = 'b'.repeat(64);
+  const cookieEnv = {
+    ...env,
+    ALLOWED_ORIGIN: 'https://antinpharma.vn',
+    SELLER_ALLOWED_ORIGIN: 'https://sellercenter.antinpharma.vn',
+    ACCOUNTS: {
+      idFromName: () => 1,
+      get: () => ({
+        fetch: async req => {
+          const p = new URL(req.url).pathname;
+          if (p === '/auth/login') return Response.json({ok: true, token: tokenHex, expiresAt: Date.now() + 3600000, profile: {id: 'u1', name: 'A', phone: '0905561550', address: '123', ward: 'W', province: 'P'}});
+          if (p === '/auth/logout') return Response.json({ok: true});
+          if (p === '/auth/me') {
+            return req.headers.get('Authorization') === 'Bearer ' + tokenHex
+              ? Response.json({ok: true, profile: {id: 'u1', name: 'A', phone: '0905561550', address: '123', ward: 'W', province: 'P'}})
+              : Response.json({error: 'unauth'}, {status: 401});
+          }
+          return Response.json({error: 'not found'}, {status: 404});
+        },
+      }),
+    },
+    ORDERS: {
+      idFromName: () => 1,
+      get: () => ({fetch: async () => Response.json({ok: true, prices: {'1146': '113.000đ'}})}),
+    },
+  };
+  const loginRes = await worker.fetch(new Request('https://api.antinpharma.vn/auth/login', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json'},
+    body: JSON.stringify({identifier: '0905561550', password: 'password123', authMode: 'cookie'}),
+  }), cookieEnv);
+  assert.equal(loginRes.status, 200);
+  assert.equal(loginRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(loginRes.headers.get('X-Frame-Options'), 'DENY');
+  assert.match(loginRes.headers.get('Strict-Transport-Security') || '', /max-age=31536000/);
+  assert.equal(loginRes.headers.get('Access-Control-Allow-Credentials'), 'true');
+  const setCookie = loginRes.headers.get('Set-Cookie') || '';
+  assert.match(setCookie, new RegExp(`__Host-antin_session=${tokenHex};.*HttpOnly;.*Secure;.*SameSite=Lax`));
+  const loginBody = await loginRes.json();
+  assert.equal(loginBody.token, undefined);
+  assert.equal(loginBody.authMode, 'cookie');
+
+  const pricesByCookie = await worker.fetch(new Request('https://api.antinpharma.vn/prices', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Cookie: `__Host-antin_session=${tokenHex}`},
+    body: '{}',
+  }), cookieEnv);
+  assert.equal(pricesByCookie.status, 200);
+
+  const logoutRes = await worker.fetch(new Request('https://api.antinpharma.vn/auth/logout', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json', Cookie: `__Host-antin_session=${tokenHex}`},
+    body: '{}',
+  }), cookieEnv);
+  assert.equal(logoutRes.status, 200);
+  assert.match(logoutRes.headers.get('Set-Cookie') || '', /__Host-antin_session=;.*Max-Age=0/);
+
+  // 4. Storefront origin cannot call Seller Center endpoints (CORS origin isolation).
+  const crossRole = await worker.fetch(new Request('https://api.antinpharma.vn/seller/me', {
+    method: 'POST',
+    headers: {Origin: 'https://antinpharma.vn', 'Content-Type': 'application/json'},
+    body: '{}',
+  }), cookieEnv);
+  assert.equal(crossRole.status, 403);
+
+  // 5. Per-account order limit blocks 4th order in 60s even across distinct IPs.
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === env.CATALOGUE_URL) return new Response('window.ANTIN_PRODUCTS=' + JSON.stringify(products) + ';');
+    return Response.json({ok: true, result: {message_id: 'ok'}});
+  });
+  const receiver = new OrderReceiver(state(), env);
+  for (let i = 0; i < 3; i++) {
+    const reqId = `e387f966-064c-4fd5-8f6b-85ea1dc21ac${i}`;
+    const res = await receiver.fetch(new Request('https://internal/orders', {
+      method: 'POST',
+      headers: {'X-Client-Key': 'distinct-ip-' + i},
+      body: JSON.stringify({...body(), accountId: 'acct-spam', requestId: reqId}),
+    }));
+    assert.equal(res.status, 200);
+  }
+  const blocked = await receiver.fetch(new Request('https://internal/orders', {
+    method: 'POST',
+    headers: {'X-Client-Key': 'distinct-ip-99'},
+    body: JSON.stringify({...body(), accountId: 'acct-spam', requestId: 'e387f966-064c-4fd5-8f6b-85ea1dc21ac9'}),
+  }));
+  assert.equal(blocked.status, 429);
 });

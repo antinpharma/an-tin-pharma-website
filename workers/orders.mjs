@@ -1,16 +1,42 @@
 import {CustomerAccounts} from './accounts.mjs';
 import {ServiceError,priceVnd,historySnapshot,listHistory,validateFeedback,feedbackMessage} from './customer-services.mjs';
-import {SellerError,handlePublicOverlay,handlePublicMedia,handleSellerAction,getAllSellerItems,mergePricesWithSeller,mergeCatalogueWithSeller} from './seller.mjs';
+import {SellerError,handlePublicOverlay,handlePublicMedia,handleSellerAction,getAllSellerItems,mergePricesWithSeller,mergeCatalogueWithSeller,storeAuthenticatedMisaSnapshot} from './seller.mjs';
 export {CustomerAccounts};
 
 const MAX_BODY = 16000;
 const MAX_PRICE_BODY = 256000;
 const MAX_SELLER_BODY = 600000;
+const MAX_MISA_BODY = 2000000;
 const SELLER_PATHS = new Set(['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders']);
 const SELLER_MUTATION_PATHS = new Set(['/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/banners/save','/seller/sheet-sync/push']);
 const AUTH_PATHS = new Set(['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm']);
-const ALLOWED_POST_PATHS = new Set(['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/auth/reset/request',...AUTH_PATHS,...SELLER_PATHS]);
+const CUSTOMER_COOKIE_SET_PATHS = new Set(['/auth/register','/auth/login','/auth/password','/auth/reset/confirm']);
+const CUSTOMER_COOKIE_CLEAR_PATHS = new Set(['/auth/logout','/auth/delete']);
+const TURNSTILE_ACTIONS = new Map([['/auth/register','register'],['/auth/reset/request','reset_request'],['/feedback','feedback']]);
+const ALLOWED_POST_PATHS = new Set(['/orders','/orders/history','/prices','/feedback','/admin/check','/admin/pair','/admin/prices','/admin/misa','/auth/reset/request',...AUTH_PATHS,...SELLER_PATHS]);
+const CUSTOMER_COOKIE = '__Host-antin_session';
+const SELLER_COOKIE = '__Host-antin_seller';
+const HOUR = 3600000;
 const DAY = 86400000;
+const CUSTOMER_COOKIE_MAX_AGE = 8 * 3600;
+const SELLER_COOKIE_MAX_AGE = 24 * 3600;
+const API_SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+};
+const MEDIA_SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'Content-Security-Policy': "default-src 'none'; sandbox",
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+};
 const json = (data, status=200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 class OrderError extends Error {
   constructor(message,status=400){super(message);this.status=status;}
@@ -19,6 +45,82 @@ const singleLine = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g
 const money = value => value.toLocaleString('vi-VN')+'đ';
 const validPriceText = value => value==='Liên hệ' || /^(?:\d+|\d{1,3}(?:\.\d{3})+)đ$/.test(value);
 const parseVnd = value => typeof value==='string' && /^(?:\d+|\d{1,3}(?:\.\d{3})+)đ$/.test(value) ? Number(value.replace(/[.đ]/g,'')) : null;
+
+export function normalizeClientIp(rawIp){
+  const raw = String(rawIp || '').trim().replace(/^\[|\]$/g, '');
+  if (!raw) return 'unknown';
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(raw)) return raw;
+  const v4Mapped = raw.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (v4Mapped) return v4Mapped[1];
+  if (!raw.includes(':')) return raw.slice(0, 64);
+  const lower = raw.toLowerCase().split('%')[0];
+  const halves = lower.split('::');
+  if (halves.length > 2) return lower.slice(0, 64);
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0) return lower.slice(0, 64);
+  const groups = [...left, ...Array(missing).fill('0'), ...right];
+  if (groups.length !== 8 || groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return lower.slice(0, 64);
+  return groups.slice(0, 4).map(g => g.padStart(4, '0')).join(':') + '::/64';
+}
+
+function readCookie(cookieHeader, name){
+  if (!cookieHeader || typeof cookieHeader !== 'string') return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return '';
+}
+
+function buildCookieHeader(name, value, maxAge){
+  return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+function applyResponseHeaders(response, {extra = {}, setCookies = [], isMedia = false} = {}){
+  const headers = new Headers(response.headers);
+  const sec = isMedia ? MEDIA_SECURITY_HEADERS : API_SECURITY_HEADERS;
+  for (const [k, v] of Object.entries(sec)) headers.set(k, v);
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  for (const cookie of setCookies) headers.append('Set-Cookie', cookie);
+  return new Response(response.body, {status: response.status, statusText: response.statusText, headers});
+}
+
+export async function verifyTurnstile(env, {token, action, remoteip}){
+  if (!env?.TURNSTILE_SECRET) return;
+  const expectedHostnames = new Set(
+    String(env.TURNSTILE_HOSTNAMES || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean)
+  );
+  if (typeof token !== 'string' || !token.length || token.length > 2048 || expectedHostnames.size === 0) {
+    throw new OrderError('Vui lòng hoàn tất xác minh bảo mật rồi thử lại.', 403);
+  }
+  let result;
+  try {
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({
+        secret: env.TURNSTILE_SECRET,
+        response: token,
+        ...(remoteip && remoteip !== 'unknown' ? {remoteip} : {}),
+      }),
+    });
+    if (!res.ok) throw new Error(`siteverify ${res.status}`);
+    result = await res.json();
+  } catch {
+    throw new OrderError('Chưa xác minh được yêu cầu bảo mật. Vui lòng thử lại sau ít giây.', 403);
+  }
+  if (
+    result?.success !== true ||
+    result?.action !== action ||
+    !expectedHostnames.has(String(result?.hostname || '').toLowerCase())
+  ) {
+    throw new OrderError('Xác minh bảo mật chưa hợp lệ hoặc đã hết hạn. Vui lòng thử lại.', 403);
+  }
+}
 
 export function validatePriceMap(body){
   const raw=body?.prices;
@@ -245,6 +347,7 @@ export default {
     const edgeCache=typeof caches!=='undefined'&&caches?.default?caches.default:null;
     const isHead=request.method==='HEAD';
     if((request.method==='GET' || isHead) && (path==='/catalog/overlay' || path.startsWith('/media/'))){
+      const isMedia=path.startsWith('/media/');
       const ifNoneMatch=request.headers.get('If-None-Match')||'';
       const cacheKey=edgeCache?new Request(workerOrigin+path,{method:'GET'}):null;
       const respondPublic=res=>{
@@ -253,12 +356,12 @@ export default {
           const notModHeaders=new Headers({'Access-Control-Allow-Origin':'*',ETag:etag});
           const cc=res.headers.get('Cache-Control');
           if(cc) notModHeaders.set('Cache-Control',cc);
-          return new Response(null,{status:304,headers:notModHeaders});
+          return applyResponseHeaders(new Response(null,{status:304,headers:notModHeaders}),{isMedia});
         }
         if(isHead){
-          return new Response(null,{status:res.status,statusText:res.statusText,headers:res.headers});
+          return applyResponseHeaders(new Response(null,{status:res.status,statusText:res.statusText,headers:res.headers}),{isMedia});
         }
-        return res;
+        return applyResponseHeaders(res,{isMedia});
       };
       if(edgeCache && cacheKey){
         const cached=await edgeCache.match(cacheKey).catch(()=>null);
@@ -272,7 +375,7 @@ export default {
       if(path==='/catalog/overlay' && publicRes.ok){
         headers.set('Cache-Control','public, max-age=15, s-maxage=60, stale-while-revalidate=300');
       }
-      const out=new Response(publicRes.body,{status:publicRes.status,headers});
+      const out=applyResponseHeaders(new Response(publicRes.body,{status:publicRes.status,headers}),{isMedia});
       if(edgeCache && cacheKey && out.ok){
         const putPromise=edgeCache.put(cacheKey,out.clone()).catch(()=>{});
         if(ctx?.waitUntil) ctx.waitUntil(putPromise);
@@ -282,31 +385,74 @@ export default {
     }
     const origin=request.headers.get('Origin');
     const admin=path.startsWith('/admin/');
-    const allowedOrigins=String(env.ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
-    const allowedOrigin=origin && allowedOrigins.includes(origin)?origin:'';
-    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Max-Age':'86400','Vary':'Origin'};
-    if(!admin && !allowedOrigin) return json({error:'Nguồn yêu cầu không hợp lệ.'},403);
-    if(!admin && request.method==='OPTIONS') return new Response(null,{status:204,headers:cors});
+    const isSeller=SELLER_PATHS.has(path);
+    const baseOrigins=String(env.ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
+    const explicitSellerOrigins=String(env.SELLER_ALLOWED_ORIGIN||'').split(',').map(v=>v.trim()).filter(Boolean);
+    const inferredSellerOrigins=baseOrigins.filter(v=>/sellercenter/i.test(v));
+    const sellerOrigins=explicitSellerOrigins.length?explicitSellerOrigins:(inferredSellerOrigins.length?inferredSellerOrigins:baseOrigins);
+    const storefrontOrigins=explicitSellerOrigins.length?baseOrigins:(inferredSellerOrigins.length?baseOrigins.filter(v=>!/sellercenter/i.test(v)):baseOrigins);
+    const effectiveOrigins=isSeller?sellerOrigins:storefrontOrigins;
+    const allowedOrigin=origin && effectiveOrigins.includes(origin)?origin:'';
+    const cors={'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Max-Age':'86400','Vary':'Origin'};
+    if(!admin && !allowedOrigin) return applyResponseHeaders(json({error:'Nguồn yêu cầu không hợp lệ.'},403));
+    if(!admin && request.method==='OPTIONS') return applyResponseHeaders(new Response(null,{status:204,headers:cors}));
     let response;
+    const setCookies=[];
+    let usedCookieAuth=false;
     try{
       if(request.method!=='POST') throw new OrderError('Chỉ hỗ trợ POST.',405);
-      const authHeader=request.headers.get('Authorization')||'';
-      if(path==='/admin/prices'){
+      const rawAuthHeader=request.headers.get('Authorization')||'';
+      const cookieHeader=request.headers.get('Cookie')||'';
+      let authHeader=rawAuthHeader;
+      if(!authHeader && !admin){
+        const cookieToken=readCookie(cookieHeader,isSeller?SELLER_COOKIE:CUSTOMER_COOKIE);
+        if(/^[a-f0-9]{64}$/.test(cookieToken)){
+          authHeader='Bearer '+cookieToken;
+          usedCookieAuth=true;
+        }
+      }
+      if(path==='/admin/prices' || path==='/admin/misa'){
         if(!env.PRICE_SYNC_KEY || !await sameSecret(`Bearer ${env.PRICE_SYNC_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }else if(admin){
         if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }
       if(!ALLOWED_POST_PATHS.has(path)) throw new OrderError('Không tìm thấy.',404);
-      const bodyLimit=path==='/admin/prices'?MAX_PRICE_BODY:SELLER_PATHS.has(path)?MAX_SELLER_BODY:MAX_BODY;
+      const bodyLimit=path==='/admin/misa'?MAX_MISA_BODY:path==='/admin/prices'?MAX_PRICE_BODY:isSeller?MAX_SELLER_BODY:MAX_BODY;
       const body=await boundedJson(request,bodyLimit);
-      const headers={'Content-Type':'application/json','X-Client-Key':await hash(request.headers.get('CF-Connecting-IP')||'unknown'),Authorization:authHeader,'X-Worker-Origin':workerOrigin};
-      if(SELLER_PATHS.has(path)){
+      const rawIp=request.headers.get('CF-Connecting-IP')||'';
+      const clientKey=await hash(normalizeClientIp(rawIp));
+      const useCookieMode=body?.authMode==='cookie';
+      if(Object.hasOwn(body,'authMode')) delete body.authMode;
+      const turnstileAction=TURNSTILE_ACTIONS.get(path);
+      const turnstileToken=body['cf-turnstile-response'] ?? body.turnstileToken;
+      delete body['cf-turnstile-response'];
+      delete body.turnstileToken;
+      if(turnstileAction && env.TURNSTILE_SECRET){
+        await verifyTurnstile(env,{token:turnstileToken,action:turnstileAction,remoteip:rawIp});
+      }
+      const headers={'Content-Type':'application/json','X-Client-Key':clientKey,Authorization:authHeader,'X-Worker-Origin':workerOrigin};
+      if(isSeller){
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
         if(edgeCache && response.ok && SELLER_MUTATION_PATHS.has(path)){
           const delPromise=edgeCache.delete(new Request(workerOrigin+'/catalog/overlay',{method:'GET'})).catch(()=>{});
           if(ctx?.waitUntil) ctx.waitUntil(delPromise);
           else await delPromise;
+        }
+        if(path==='/seller/login' && response.ok){
+          const data=await response.json();
+          if(/^[a-f0-9]{64}$/.test(data?.token||'')){
+            setCookies.push(buildCookieHeader(SELLER_COOKIE,data.token,SELLER_COOKIE_MAX_AGE));
+            if(useCookieMode){
+              delete data.token;
+              data.authMode='cookie';
+            }
+          }
+          response=json(data,response.status);
+        }else if(path==='/seller/logout' && response.ok){
+          setCookies.push(buildCookieHeader(SELLER_COOKIE,'',0));
+        }else if(usedCookieAuth && response.status===401){
+          setCookies.push(buildCookieHeader(SELLER_COOKIE,'',0));
         }
       }else if(path==='/auth/reset/request'){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
@@ -332,12 +478,29 @@ export default {
       }else if(AUTH_PATHS.has(path)){
         const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
         response=await accounts.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
+        if(CUSTOMER_COOKIE_SET_PATHS.has(path) && response.ok){
+          const data=await response.json();
+          if(/^[a-f0-9]{64}$/.test(data?.token||'')){
+            setCookies.push(buildCookieHeader(CUSTOMER_COOKIE,data.token,CUSTOMER_COOKIE_MAX_AGE));
+            if(useCookieMode){
+              delete data.token;
+              data.authMode='cookie';
+            }
+          }
+          response=json(data,response.status);
+        }else if(CUSTOMER_COOKIE_CLEAR_PATHS.has(path) && response.ok){
+          setCookies.push(buildCookieHeader(CUSTOMER_COOKIE,'',0));
+        }else if(usedCookieAuth && response.status===401){
+          setCookies.push(buildCookieHeader(CUSTOMER_COOKIE,'',0));
+        }
       }else{
         delete body.accountId;
-        if(path==='/prices'||path==='/orders/history'||path==='/orders'&&(env.REQUIRE_ACCOUNT_LOGIN==='true'||headers.Authorization)||path==='/feedback'&&headers.Authorization){
+        const requireOrderAuth=env.REQUIRE_ACCOUNT_LOGIN!=='false';
+        if(path==='/prices'||path==='/orders/history'||(path==='/orders'&&(requireOrderAuth||headers.Authorization))||(path==='/feedback'&&headers.Authorization)){
           const accounts=env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
           const auth=await accounts.fetch(new Request('https://internal/auth/me',{method:'POST',headers,body:'{}'}));
           if(!auth.ok){
+            if(usedCookieAuth && auth.status===401) setCookies.push(buildCookieHeader(CUSTOMER_COOKIE,'',0));
             if(auth.status>=500)throw new OrderError(path==='/prices'?'Chưa kiểm tra được tài khoản để tải giá. Vui lòng thử lại sau ít giây.':'Chưa kiểm tra được tài khoản. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
             if(auth.status===429)throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
             throw new OrderError(path==='/prices'?'Vui lòng đăng nhập tài khoản để xem giá.':'Vui lòng đăng nhập tài khoản để tiếp tục.',401);
@@ -356,10 +519,8 @@ export default {
       }
       response=json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},status);
     }
-    if(admin) return response;
-    const headers=new Headers(response.headers);
-    for(const [key,value] of Object.entries(cors)) headers.set(key,value);
-    return new Response(response.body,{status:response.status,headers});
+    if(admin) return applyResponseHeaders(response);
+    return applyResponseHeaders(response,{extra:cors,setCookies});
   }
 };
 
@@ -419,13 +580,38 @@ export class OrderReceiver {
       }
       if(path==='/orders/history') return json(await listHistory(this.state.storage,body));
       if(path==='/internal/reset-notify'){
-        const owner=await this.state.storage.get('owner');
-        if(!owner) throw new OrderError('Kênh hỗ trợ Zalo chưa sẵn sàng. Vui lòng liên hệ Zalo OA An Tín Pharma.',503);
+        const gate=await this.state.blockConcurrencyWhile(async()=>{
+          try{
+            const [storedOwner,globalRate]=await Promise.all([
+              this.state.storage.get('owner'),
+              this.state.storage.get('rate-global:reset'),
+            ]);
+            if(!storedOwner) throw new OrderError('Kênh hỗ trợ Zalo chưa sẵn sàng. Vui lòng liên hệ Zalo OA An Tín Pharma.',503);
+            const now=Date.now();
+            const active=globalRate&&now-globalRate.time<HOUR?globalRate:{time:now,count:0};
+            if(active.count>=40) throw new OrderError('Hệ thống đặt lại mật khẩu đang bận. Vui lòng thử lại sau ít phút hoặc liên hệ Zalo OA.',429);
+            await this.state.storage.put('rate-global:reset',{time:active.time,count:active.count+1});
+            await this.ensureAlarm(now);
+            return {owner:storedOwner};
+          }catch(error){
+            return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
+          }
+        });
+        if(gate instanceof Response) return gate;
         const u=body.user||{};
         const text=`YÊU CẦU ĐẶT LẠI MẬT KHẨU AN TÍN\nKhách: ${singleLine(u.name||'Chưa rõ')}\nSĐT: ${singleLine(u.phone||'')}${u.email?'\nEmail: '+singleLine(u.email):''}\nMã xác nhận (hiệu lực 15 phút): ${singleLine(body.code)}\n\nChỉ cung cấp mã này sau khi xác minh đúng chủ tài khoản.`;
-        const result=await zalo(this.env,'sendMessage',{chat_id:owner,text});
+        const result=await zalo(this.env,'sendMessage',{chat_id:gate.owner,text});
         if(!result?.message_id) throw new OrderError('Chưa gửi được yêu cầu qua Zalo An Tín. Vui lòng thử lại hoặc liên hệ Zalo OA.',502);
         return json({ok:true});
+      }
+      if(path==='/admin/misa'){
+        return await this.state.blockConcurrencyWhile(async()=>{
+          try{
+            return json(await storeAuthenticatedMisaSnapshot(this.state.storage,body));
+          }catch(error){
+            return json({error:error instanceof OrderError||error instanceof SellerError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof SellerError?error.status:503);
+          }
+        });
       }
       if(path==='/prices'){
         if(this.pricesCache){
@@ -509,10 +695,16 @@ export class OrderReceiver {
     }catch(error){return json({error:error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.status:503);}
   }
   async reserve(order,clientKey,fingerprint,rawProducts){
-    const [owner,previous,rate]=await Promise.all([
+    const acctMinKey=order.accountId?'rate-acct-min:'+order.accountId:null;
+    const acctDayKey=order.accountId?'rate-acct-day:'+order.accountId:null;
+    const [owner,previous,rate,dayRate,acctMin,acctDay,globalRate]=await Promise.all([
       this.state.storage.get('owner'),
       this.state.storage.get('order:'+order.requestId),
       this.state.storage.get('rate:'+clientKey),
+      this.state.storage.get('rate-day:'+clientKey),
+      acctMinKey?this.state.storage.get(acctMinKey):Promise.resolve(null),
+      acctDayKey?this.state.storage.get(acctDayKey):Promise.resolve(null),
+      this.state.storage.get('rate-global:orders'),
     ]);
     if(!owner) throw new OrderError('Dịch vụ nhận đơn đang được thiết lập. Vui lòng liên hệ Zalo trực tiếp.',503);
     const key='order:'+order.requestId;
@@ -521,9 +713,20 @@ export class OrderReceiver {
       if(previous.status==='sent') return json({ok:true,requestId:order.requestId});
       return json({error:'Yêu cầu này chưa xác nhận gửi đủ. Vui lòng liên hệ Zalo và cung cấp mã yêu cầu để kiểm tra.',requestId:order.requestId,uncertain:true},409);
     }
-    const rateKey='rate:'+clientKey,now=Date.now();
+    const rateKey='rate:'+clientKey,dayRateKey='rate-day:'+clientKey,now=Date.now();
     if(rate && now-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
-    await this.state.storage.put(rateKey,{time:rate && now-rate.time<60000?rate.time:now,count:rate && now-rate.time<60000?rate.count+1:1});
+    if(dayRate && now-dayRate.time<DAY && dayRate.count>=25) throw new OrderError('Bạn đã gửi quá nhiều yêu cầu trong ngày. Vui lòng liên hệ Zalo OA để được hỗ trợ đặt đơn lớn.',429);
+    if(acctMin && now-acctMin.time<60000 && acctMin.count>=3) throw new OrderError('Tài khoản của bạn vừa gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
+    if(acctDay && now-acctDay.time<DAY && acctDay.count>=20) throw new OrderError('Tài khoản đã đạt giới hạn đơn trong ngày. Vui lòng liên hệ Zalo OA An Tín Pharma.',429);
+    if(globalRate && now-globalRate.time<HOUR && globalRate.count>=200) throw new OrderError('Hệ thống tiếp nhận đơn đang quá tải tạm thời. Vui lòng liên hệ Zalo OA An Tín Pharma.',429);
+    const rateWrites=[
+      this.state.storage.put(rateKey,{time:rate && now-rate.time<60000?rate.time:now,count:rate && now-rate.time<60000?rate.count+1:1}),
+      this.state.storage.put(dayRateKey,{time:dayRate && now-dayRate.time<DAY?dayRate.time:now,count:dayRate && now-dayRate.time<DAY?dayRate.count+1:1}),
+      this.state.storage.put('rate-global:orders',{time:globalRate && now-globalRate.time<HOUR?globalRate.time:now,count:globalRate && now-globalRate.time<HOUR?globalRate.count+1:1}),
+    ];
+    if(acctMinKey) rateWrites.push(this.state.storage.put(acctMinKey,{time:acctMin && now-acctMin.time<60000?acctMin.time:now,count:acctMin && now-acctMin.time<60000?acctMin.count+1:1}));
+    if(acctDayKey) rateWrites.push(this.state.storage.put(acctDayKey,{time:acctDay && now-acctDay.time<DAY?acctDay.time:now,count:acctDay && now-acctDay.time<DAY?acctDay.count+1:1}));
+    await Promise.all(rateWrites);
     await this.ensureAlarm(now);
     const [priceStore,sellerItems]=await Promise.all([
       this.state.storage.get('prices:current'),
@@ -544,10 +747,16 @@ export class OrderReceiver {
     // Fast read-only pre-check & external catalogue fetch stay OUTSIDE blockConcurrencyWhile
     // so external HTTP latency never blocks /prices, /catalog/overlay, or other requests.
     try{
-      const [owner,previous,rate]=await Promise.all([
+      const acctMinKey=order.accountId?'rate-acct-min:'+order.accountId:null;
+      const acctDayKey=order.accountId?'rate-acct-day:'+order.accountId:null;
+      const [owner,previous,rate,dayRate,acctMin,acctDay,globalRate]=await Promise.all([
         this.state.storage.get('owner'),
         this.state.storage.get('order:'+order.requestId),
         this.state.storage.get('rate:'+clientKey),
+        this.state.storage.get('rate-day:'+clientKey),
+        acctMinKey?this.state.storage.get(acctMinKey):Promise.resolve(null),
+        acctDayKey?this.state.storage.get(acctDayKey):Promise.resolve(null),
+        this.state.storage.get('rate-global:orders'),
       ]);
       if(!owner) throw new OrderError('Dịch vụ nhận đơn đang được thiết lập. Vui lòng liên hệ Zalo trực tiếp.',503);
       if(previous){
@@ -555,7 +764,12 @@ export class OrderReceiver {
         if(previous.status==='sent') return json({ok:true,requestId:order.requestId});
         return json({error:'Yêu cầu này chưa xác nhận gửi đủ. Vui lòng liên hệ Zalo và cung cấp mã yêu cầu để kiểm tra.',requestId:order.requestId,uncertain:true},409);
       }
-      if(rate && Date.now()-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
+      const now=Date.now();
+      if(rate && now-rate.time<60000 && rate.count>=3) throw new OrderError('Bạn đã gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
+      if(dayRate && now-dayRate.time<DAY && dayRate.count>=25) throw new OrderError('Bạn đã gửi quá nhiều yêu cầu trong ngày. Vui lòng liên hệ Zalo OA để được hỗ trợ đặt đơn lớn.',429);
+      if(acctMin && now-acctMin.time<60000 && acctMin.count>=3) throw new OrderError('Tài khoản của bạn vừa gửi nhiều yêu cầu. Vui lòng chờ một phút.',429);
+      if(acctDay && now-acctDay.time<DAY && acctDay.count>=20) throw new OrderError('Tài khoản đã đạt giới hạn đơn trong ngày. Vui lòng liên hệ Zalo OA An Tín Pharma.',429);
+      if(globalRate && now-globalRate.time<HOUR && globalRate.count>=200) throw new OrderError('Hệ thống tiếp nhận đơn đang quá tải tạm thời. Vui lòng liên hệ Zalo OA An Tín Pharma.',429);
     }catch(error){
       return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
     }
@@ -590,25 +804,33 @@ export class OrderReceiver {
   async receiveFeedback(feedback,clientKey,fingerprint){
     const key='feedback:'+feedback.requestId;
     const plan=await this.state.blockConcurrencyWhile(async()=>{
-      const [previous,owner,rate]=await Promise.all([
-        this.state.storage.get(key),
-        this.state.storage.get('owner'),
-        this.state.storage.get('feedback-rate:'+clientKey),
-      ]);
-      if(previous){
-        if(previous.hash!==fingerprint)throw new ServiceError('Mã góp ý đã được dùng cho nội dung khác.',409);
-        return json(previous.status==='sent'?{ok:true,requestId:feedback.requestId}:{error:'Chưa xác nhận góp ý đã gửi. Vui lòng liên hệ Zalo và cung cấp mã góp ý.',uncertain:true,requestId:feedback.requestId},previous.status==='sent'?200:409);
+      try{
+        const [previous,owner,rate,globalRate]=await Promise.all([
+          this.state.storage.get(key),
+          this.state.storage.get('owner'),
+          this.state.storage.get('feedback-rate:'+clientKey),
+          this.state.storage.get('rate-global:feedback'),
+        ]);
+        if(previous){
+          if(previous.hash!==fingerprint)throw new ServiceError('Mã góp ý đã được dùng cho nội dung khác.',409);
+          return json(previous.status==='sent'?{ok:true,requestId:feedback.requestId}:{error:'Chưa xác nhận góp ý đã gửi. Vui lòng liên hệ Zalo và cung cấp mã góp ý.',uncertain:true,requestId:feedback.requestId},previous.status==='sent'?200:409);
+        }
+        if(!owner)throw new ServiceError('Kênh nhận góp ý chưa sẵn sàng.',503);
+        const now=Date.now(),rateKey='feedback-rate:'+clientKey;
+        const fresh=rate&&now-rate.time<DAY;
+        if(fresh&&(rate.count>=10||now-rate.last<30000))throw new ServiceError('Bạn đã gửi góp ý gần đây. Vui lòng chờ trước khi gửi thêm.',429);
+        const freshGlobal=globalRate&&now-globalRate.time<HOUR;
+        if(freshGlobal&&globalRate.count>=60)throw new ServiceError('Kênh góp ý đang nhận nhiều tin nhắn. Vui lòng thử lại sau hoặc nhắn Zalo OA.',429);
+        await Promise.all([
+          this.state.storage.put(rateKey,{time:fresh?rate.time:now,last:now,count:fresh?rate.count+1:1}),
+          this.state.storage.put('rate-global:feedback',{time:freshGlobal?globalRate.time:now,count:freshGlobal?globalRate.count+1:1}),
+          this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now}),
+        ]);
+        await this.ensureAlarm(now);
+        return {owner,time:now};
+      }catch(error){
+        return json({error:error instanceof ServiceError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof ServiceError?error.status:503);
       }
-      if(!owner)throw new ServiceError('Kênh nhận góp ý chưa sẵn sàng.',503);
-      const now=Date.now(),rateKey='feedback-rate:'+clientKey;
-      const fresh=rate&&now-rate.time<DAY;
-      if(fresh&&(rate.count>=10||now-rate.last<30000))throw new ServiceError('Bạn đã gửi góp ý gần đây. Vui lòng chờ trước khi gửi thêm.',429);
-      await Promise.all([
-        this.state.storage.put(rateKey,{time:fresh?rate.time:now,last:now,count:fresh?rate.count+1:1}),
-        this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now}),
-      ]);
-      await this.ensureAlarm(now);
-      return {owner,time:now};
     });
     if(plan instanceof Response)return plan;
     try{
@@ -622,7 +844,7 @@ export class OrderReceiver {
     const now=Date.now();
     this.alarmSet=false;
     // Receipts contain only a hash/status, never customer names, phone numbers or order contents.
-    for(const prefix of ['order:','rate:','feedback:','feedback-rate:','seller-session:','seller-rate:']){
+    for(const prefix of ['order:','rate:','rate-day:','rate-acct-min:','rate-acct-day:','rate-global:','feedback:','feedback-rate:','seller-session:','seller-rate:']){
       let startAfter;
       do{
         const entries=await this.state.storage.list({prefix,limit:500,...(startAfter?{startAfter}:{})});

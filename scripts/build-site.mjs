@@ -2,7 +2,7 @@ import {cp, mkdir, readFile, rm, access, writeFile} from 'node:fs/promises';
 import {resolve, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const LF_NORMALIZED_FILES = new Set(['catalogue.js', 'index.html']);
+const LF_NORMALIZED_FILES = new Set(['catalogue.js', 'index.html', 'privacy.html', 'terms.html']);
 const MINIFIED_CSS_FILES = new Set(['style.css']);
 
 export function minifyCss(css) {
@@ -86,6 +86,8 @@ export function minifyCss(css) {
 
 export const PUBLIC_FILES = [
   'index.html',
+  'privacy.html',
+  'terms.html',
   'app.js',
   'accounts.js',
   'customer-tools.js',

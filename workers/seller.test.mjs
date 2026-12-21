@@ -731,3 +731,81 @@ test('pharma brand banners save with validation and expose only active banners v
   assert.equal(bootFast.poolCount, 1);
   assert.equal(poolListCalls, 0, '/seller/bootstrap should use seller:pool:count instead of listing all pool items');
 });
+
+test('POST /admin/misa ingests authenticated MISA data without public sheet ID; seller auth hardens username, cookie mode, and password rate limit', async () => {
+  const st = makeStorage();
+  const {env} = makeEnv(st, {MISA_SHEET_ID: ''});
+
+  // 1. /admin/misa enforces PRICE_SYNC_KEY strictly
+  const unauthMisa = await worker.fetch(new Request('https://api.antinpharma.vn/admin/misa', {
+    method: 'POST',
+    headers: {Authorization: 'Bearer wrong'},
+    body: JSON.stringify({summaryRows: [['Mã hàng', 'Tên hàng'], ['1146', 'Test']]}),
+  }), env);
+  assert.equal(unauthMisa.status, 403);
+
+  const okMisa = await worker.fetch(new Request('https://api.antinpharma.vn/admin/misa', {
+    method: 'POST',
+    headers: {Authorization: 'Bearer sync-secret'},
+    body: JSON.stringify({
+      summaryRows: [
+        ['Mã hàng', 'Tên hàng', 'ĐVT', 'SL tồn (API)', 'Đơn giá vốn tồn (API)', 'Đơn giá bán gần nhất'],
+        ['7361', 'Cefuroxim 500mg', 'Hộp', '1.250', '230.000', '245.000'],
+      ],
+      detailRows: [
+        ['Mã hàng', 'Kho', 'SL tồn', 'Cập nhật lúc'],
+        ['7361', 'Kho Đà Nẵng', '1.250', '20/12/2026 21:00'],
+      ],
+    }),
+  }), env);
+  assert.equal(okMisa.status, 200);
+  const misaReceipt = await okMisa.json();
+  assert.equal(misaReceipt.total, 1);
+  assert.equal(misaReceipt.inStockCount, 1);
+
+  // 2. Hardcoded alias 'admin' is rejected when SELLER_ADMIN_USER is 'antinpharma'
+  const badUser = await sellerPost(env, '/seller/login', {username: 'admin', password: 'SuperSecretPassword123'});
+  assert.equal(badUser.status, 401);
+
+  // 3. Cookie mode login sets __Host-antin_seller HttpOnly cookie and strips token from JSON
+  const loginRes = await sellerPost(env, '/seller/login', {
+    username: 'antinpharma',
+    password: 'SuperSecretPassword123',
+    authMode: 'cookie',
+  });
+  assert.equal(loginRes.status, 200);
+  const cookieHeader = loginRes.headers.get('Set-Cookie') || '';
+  assert.match(cookieHeader, /__Host-antin_seller=[a-f0-9]{64};.*HttpOnly;.*Secure;.*SameSite=Lax/);
+  const loginData = await loginRes.json();
+  assert.equal(loginData.token, undefined);
+  assert.equal(loginData.authMode, 'cookie');
+
+  const cookiePair = cookieHeader.split(';')[0];
+  // 4. Seller reads authenticated MISA snapshot via Cookie without MISA_SHEET_ID
+  const misaRes = await worker.fetch(new Request('https://api.antinpharma.vn/seller/misa', {
+    method: 'POST',
+    headers: {Origin: 'https://sellercenter.antinpharma.vn', 'Content-Type': 'application/json', Cookie: cookiePair},
+    body: JSON.stringify({refresh: true}),
+  }), env);
+  assert.equal(misaRes.status, 200);
+  const misaBody = await misaRes.json();
+  assert.equal(misaBody.authenticatedSync, true);
+  assert.equal(misaBody.items[0].code, '7361');
+  assert.equal(misaBody.items[0].stock, 1250);
+
+  // 5. /seller/password enforces 429 rate limit after 5 failed attempts
+  for (let i = 0; i < 5; i++) {
+    const r = await worker.fetch(new Request('https://api.antinpharma.vn/seller/password', {
+      method: 'POST',
+      headers: {Origin: 'https://sellercenter.antinpharma.vn', 'Content-Type': 'application/json', Cookie: cookiePair},
+      body: JSON.stringify({currentPassword: 'wrong', newPassword: 'NewStrongPassword999'}),
+    }), env);
+    assert.equal(r.status, 403);
+  }
+  const rateLimitedPwd = await worker.fetch(new Request('https://api.antinpharma.vn/seller/password', {
+    method: 'POST',
+    headers: {Origin: 'https://sellercenter.antinpharma.vn', 'Content-Type': 'application/json', Cookie: cookiePair},
+    body: JSON.stringify({currentPassword: 'SuperSecretPassword123', newPassword: 'NewStrongPassword999'}),
+  }), env);
+  assert.equal(rateLimitedPwd.status, 429);
+});

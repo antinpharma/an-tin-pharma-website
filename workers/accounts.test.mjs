@@ -172,3 +172,17 @@ test('/auth/me bypasses blockConcurrencyWhile and avoids DO storage writes while
   for(let i=5;i<100;i++)assert.equal((await api('me',{},reg.token,'fast-ip')).status,200);
   assert.equal((await api('me',{},reg.token,'fast-ip')).status,429);
 });
+
+test('/auth/reset/request applies uniform 60s cooldown for unknown and known identifiers to prevent enumeration',async()=>{
+  const state=memoryState(),api=client(new CustomerAccounts(state)),secret=password();
+  await api('register',registration(secret));
+  const unknown1=await api('reset/request',{identifier:'0909888777'},'','ip-a');
+  const unknown2=await api('reset/request',{identifier:'0909888777'},'','ip-b');
+  const known1=await api('reset/request',{identifier:profile.phone},'','ip-c');
+  const known2=await api('reset/request',{identifier:profile.phone},'','ip-d');
+  assert.equal(unknown1.status,200);
+  assert.equal(known1.status,200);
+  assert.equal(unknown2.status,429);
+  assert.equal(known2.status,429);
+  assert.equal(unknown2.error,known2.error);
+});

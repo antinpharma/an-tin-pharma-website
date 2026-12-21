@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -505,4 +505,67 @@ test('mergeManualDataSanRows appends brand-new TuThem_GhiDe products while prese
   assert.equal(values[3][6], 0);
   assert.equal(manualExtras.get('2001870').spec, 'Hộp');
   assert.equal(manualExtras.get('1146').spec, 'Tuýp 15g');
+});
+
+test('syncPrices loads internal scripts/sync-config.json and pushes authenticated MISA snapshot to /admin/misa', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'antin-misa-sync-'));
+  try {
+    const source = 'window.ANTIN_PRODUCTS = ' + JSON.stringify(products) + ';';
+    const html = '<script src="config.js"></script><script src="catalogue.js?v=old"></script>';
+    const publicCfg = {
+      ORDER_API_URL: 'https://worker.test/orders',
+      PRIVATE_PRICES: true,
+      ZALO_URL: 'https://zalo.me/test',
+    };
+    const internalCfg = {
+      PRICE_SOURCE_SHEET_URL: 'https://docs.google.com/spreadsheets/d/test-id/edit',
+      PRICE_SHEET_NAME: 'check',
+      PRICE_REGION: 'MIENNAM',
+      PRICE_MULTIPLIER: 1000,
+      DETAIL_SOURCE_SHEET_URL: 'https://docs.google.com/spreadsheets/d/backup-id/edit',
+      DETAIL_SHEET_NAME: 'Sheet1',
+      AVAILABILITY_CHECK_SHEET_URL: 'https://docs.google.com/spreadsheets/d/check-id/edit',
+      AVAILABILITY_CHECK_SHEET_NAME: 'Check',
+      MISA_STOCK_SHEET_URL: 'https://docs.google.com/spreadsheets/d/misa-id/edit',
+      MISA_STOCK_SHEET_NAME: 'TongHop_SKU',
+      MISA_DETAIL_SHEET_NAME: 'GiaTon_API',
+      MIN_TOTAL_STOCK: 10,
+    };
+    await mkdir(join(root, 'scripts'), { recursive: true });
+    await Promise.all([
+      writeFile(join(root, 'catalogue.js'), source),
+      writeFile(join(root, 'index.html'), html),
+      writeFile(join(root, 'config.js'), 'window.ANTIN_CONFIG = ' + JSON.stringify(publicCfg) + ';'),
+      writeFile(join(root, 'scripts/sync-config.json'), JSON.stringify(internalCfg)),
+      writeFile(join(root, 'app.js'), ''),
+      writeFile(join(root, 'logo.svg'), '<svg/>'),
+    ]);
+    let misaUploaded = null;
+    const fetchImpl = async (url, options) => {
+      if (String(url) === 'https://worker.test/admin/prices') {
+        const body = JSON.parse(options.body);
+        return { ok: true, json: async () => ({ ok: true, count: Object.keys(body.prices).length, pricesSha256: 'b'.repeat(64), priceChanged: 1, updatedAt: '2026-12-20T06:00:00Z' }) };
+      }
+      if (String(url) === 'https://worker.test/admin/misa') {
+        assert.equal(options.headers.Authorization, 'Bearer sync-secret-only');
+        misaUploaded = JSON.parse(options.body);
+        return { ok: true, json: async () => ({ ok: true, total: 1, inStockCount: 1 }) };
+      }
+      if (url.pathname.includes('/check-id/')) return { ok: true, json: async () => ({ values: [[], ['', 'product_id', 'sales_region_code', 'product_name', 'brand', 'product_category'], ['', 1146, 'MIENNAM', '', '', 'Thuốc kê đơn']] }) };
+      if (url.pathname.includes('/backup-id/')) return { ok: true, json: async () => ({ values: [detailHeaders, [1146, 'MIENNAM', '', '', '']] }) };
+      if (url.pathname.includes('/misa-id/')) {
+        if (decodeURIComponent(url.pathname).includes('GiaTon_API')) {
+          return { ok: true, json: async () => ({ values: [['Mã hàng', 'Kho', 'SL tồn', 'Cập nhật lúc'], ['1146', 'Kho ĐN', '50', '20/12/2026 10:00']] }) };
+        }
+        return { ok: true, json: async () => ({ values: [['Mã hàng', 'Tên hàng', 'ĐVT', 'SL tồn (API)'], ['1146', 'Klenzit-C', 'Tuýp', 50]] }) };
+      }
+      return { ok: true, json: async () => ({ values: table(row(1146, 'MIENNAM', 113), row(1505, 'MIENNAM', 322)) }) };
+    };
+    const res = await syncPrices({ root, token: 'test-only', priceSyncKey: 'sync-secret-only', fetchImpl });
+    assert.equal(res.misaSynced?.ok, true);
+    assert.equal(misaUploaded.summaryRows.length, 2);
+    assert.equal(misaUploaded.detailRows.length, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

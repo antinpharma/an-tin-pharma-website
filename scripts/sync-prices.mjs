@@ -353,7 +353,7 @@ export function validatePriceScale(before, after) {
   }
 }
 
-async function fetchSheetValues(sheetUrl, sheetName, columns, token, fetchImpl) {
+async function fetchSheetValues(sheetUrl, sheetName, columns, token, fetchImpl, valueRenderOption = 'UNFORMATTED_VALUE') {
   if (!token) throw new Error('Missing GOOGLE_ACCESS_TOKEN.');
   const source = new URL(sheetUrl);
   const id = source.hostname === 'docs.google.com'
@@ -361,7 +361,7 @@ async function fetchSheetValues(sheetUrl, sheetName, columns, token, fetchImpl) 
   if (!id || !sheetName) throw new Error('Invalid Sheet source configuration.');
   const range = "'" + sheetName.replaceAll("'", "''") + "'!A1:" + columns;
   const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(range)}`);
-  url.searchParams.set('valueRenderOption', 'UNFORMATTED_VALUE');
+  url.searchParams.set('valueRenderOption', valueRenderOption);
   const data = await readSheetsJson(url, token, fetchImpl);
   if (!Array.isArray(data.values)) throw new Error('Empty Sheets response. Catalogue was not changed.');
   return data.values;
@@ -382,6 +382,19 @@ export async function fetchAvailabilityCheckValues(config, token, fetchImpl = fe
 
 export async function fetchMisaStockValues(config, token, fetchImpl = fetch) {
   return fetchSheetValues(config.MISA_STOCK_SHEET_URL, config.MISA_STOCK_SHEET_NAME || 'TongHop_SKU', 'D', token, fetchImpl);
+}
+
+export async function fetchMisaSnapshotValues(config, token, fetchImpl = fetch) {
+  const summaryRows = await fetchSheetValues(config.MISA_STOCK_SHEET_URL, config.MISA_STOCK_SHEET_NAME || 'TongHop_SKU', 'T', token, fetchImpl, 'FORMATTED_VALUE');
+  let detailRows = [];
+  if (config.MISA_DETAIL_SHEET_NAME) {
+    try {
+      detailRows = await fetchSheetValues(config.MISA_STOCK_SHEET_URL, config.MISA_DETAIL_SHEET_NAME, 'L', token, fetchImpl, 'FORMATTED_VALUE');
+    } catch {
+      detailRows = [];
+    }
+  }
+  return { summaryRows, detailRows };
 }
 
 export async function fetchManualSheetValues(config, token, fetchImpl = fetch) {
@@ -466,11 +479,60 @@ export async function pushPrivatePrices(prices, { url, syncKey, bdStocks = null,
   }
 }
 
+export async function pushAuthenticatedMisa(snapshot, { url, syncKey, fetchImpl = fetch, sleep = delay } = {}) {
+  if (!syncKey || typeof syncKey !== 'string') throw new Error('Missing PRICE_SYNC_KEY. MISA snapshot was not updated.');
+  if (!url) throw new Error('Missing MISA sync endpoint URL.');
+  if (!Array.isArray(snapshot?.summaryRows) || snapshot.summaryRows.length < 2) {
+    throw new Error('MISA snapshot is empty.');
+  }
+  const payload = JSON.stringify({
+    summaryRows: snapshot.summaryRows,
+    detailRows: Array.isArray(snapshot.detailRows) ? snapshot.detailRows : [],
+  });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey}` },
+        body: payload,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(25000),
+      });
+    } catch {
+      if (attempt === 2) throw new Error('Authenticated MISA upload failed after 3 network attempts.');
+      await sleep(1000 * 2 ** attempt);
+      continue;
+    }
+    if (!response.ok) {
+      if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      throw new Error(`Authenticated MISA upload rejected (HTTP ${response.status}).`);
+    }
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error('Authenticated MISA endpoint returned invalid JSON.'); }
+    if (data?.ok !== true || !Number.isInteger(data.total) || data.total < 1) {
+      throw new Error('Authenticated MISA endpoint returned an incomplete receipt.');
+    }
+    return data;
+  }
+}
+
 export async function syncPrices({ root = process.cwd(), token = process.env.GOOGLE_ACCESS_TOKEN, priceSyncKey = process.env.PRICE_SYNC_KEY, fetchImpl = fetch } = {}) {
   const read = name => readFile(resolve(root, name), 'utf8');
   const [source, html, configSource, app] = await Promise.all(['catalogue.js', 'index.html', 'config.js', 'app.js'].map(read));
   for (const text of [source, configSource, app]) new Script(text);
-  const config = readWindow(configSource, 'ANTIN_CONFIG');
+  const publicConfig = readWindow(configSource, 'ANTIN_CONFIG');
+  let internalSyncConfig = {};
+  try {
+    internalSyncConfig = JSON.parse(await read('scripts/sync-config.json'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const config = { ...internalSyncConfig, ...publicConfig };
   const products = readWindow(source, 'ANTIN_PRODUCTS');
   const [rawValues, detailValues, checkValues, misaValues, manualValues] = await Promise.all([
     fetchPriceValues(config, token, fetchImpl), fetchDetailValues(config, token, fetchImpl),
@@ -518,6 +580,11 @@ export async function syncPrices({ root = process.cwd(), token = process.env.GOO
     result.priceChangedOverride = pushed.priceChanged;
     result.pricesSha256 = pushed.pricesSha256;
     result.products = stripPublicPrices(result.products);
+    if (config.MISA_STOCK_SHEET_URL) {
+      const misaSnapshot = await fetchMisaSnapshotValues(config, token, fetchImpl);
+      const misaPushUrl = new URL('/admin/misa', config.ORDER_API_URL).href;
+      result.misaSynced = await pushAuthenticatedMisa(misaSnapshot, { url: misaPushUrl, syncKey: priceSyncKey, fetchImpl });
+    }
   }
   result.changes = result.products.filter(p => JSON.stringify(products.find(old => old.productId === p.productId)) !== JSON.stringify(p)).map(p => ({productId:p.productId}));
   const output = renderUpdate(source, html, result);

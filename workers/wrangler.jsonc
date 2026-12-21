@@ -11,14 +11,16 @@
     "traces": { "enabled": true }
   },
   "vars": {
-    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io,https://sellercenter.antinpharma.vn,https://sellercenter-antin.pages.dev",
+    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io",
+    "SELLER_ALLOWED_ORIGIN": "https://sellercenter.antinpharma.vn,https://sellercenter-antin.pages.dev",
+    "TURNSTILE_HOSTNAMES": "antinpharma.vn,antinpharma.github.io",
     "CATALOGUE_URL": "https://antinpharma.vn/catalogue.js",
     "EXPECTED_BOT_ID": "3232808305802016399",
     "REQUIRE_ACCOUNT_LOGIN": "true",
     "SELLER_ADMIN_USER": "antinpharma",
-    "MISA_SHEET_ID": "1fxi9eZOEHIfXnhJiXmzj8sBtdUQz-EQMqoOz1P-1_OE",
-    "MISA_SUMMARY_GID": "1348180310",
-    "MISA_DETAIL_GID": "838681155"
+    "MISA_SHEET_ID": "",
+    "MISA_SUMMARY_GID": "",
+    "MISA_DETAIL_GID": ""
   },
   "durable_objects": {
     "bindings": [{ "name": "ORDERS", "class_name": "OrderReceiver" },{ "name": "ACCOUNTS", "class_name": "CustomerAccounts" }]

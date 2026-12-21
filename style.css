@@ -2653,3 +2653,44 @@ body.has-cart .floating-zalo{bottom:96px}
   .ad-slides{transition:none}
   .card:hover .product-img img{transform:none}
 }
+
+/* Turnstile widget slot & Footer / Legal pages */
+.turnstile-slot{margin:8px 0 4px;min-height:0}
+.footer-nav-list a{color:#cbd5e1;font-size:13px;line-height:1.5;text-decoration:none;transition:color .15s}
+.footer-nav-list a:hover{color:#fff;text-decoration:underline}
+.footer-legal-links{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.footer-legal-links a{color:#cbd5e1;text-decoration:none}
+.footer-legal-links a:hover,.footer-legal-links a[aria-current="page"]{color:#fff;text-decoration:underline}
+.check-label a{color:var(--teal-700);font-weight:600;text-decoration:underline}
+
+.legal-page .site-canvas{padding:24px 0 48px}
+.legal-nav-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.legal-back-btn,.legal-alt-btn{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:38px;padding:8px 14px;border-radius:10px;font-size:13px;font-weight:700;text-decoration:none;
+}
+.legal-back-btn{background:var(--teal-700);color:#fff}
+.legal-back-btn:hover{background:var(--teal-800)}
+.legal-alt-btn{background:#f0fdfa;color:var(--teal-800);border:1px solid #b5e3dc}
+.legal-alt-btn:hover{background:#ccfbf1}
+.legal-shell{max-width:880px}
+.legal-head{margin:14px 0 20px}
+.legal-head h1{margin:6px 0 8px;font-size:28px;line-height:1.25;color:var(--ink-900)}
+.legal-meta{margin:0;font-size:13px;color:var(--ink-600)}
+.legal-card{
+  background:var(--surface);border:1px solid #d7ece8;border-radius:16px;
+  padding:28px 30px;box-shadow:var(--shadow-card);
+}
+.legal-section + .legal-section{margin-top:24px;padding-top:22px;border-top:1px solid #e6f2ef}
+.legal-section h2{margin:0 0 10px;font-size:17px;color:var(--teal-800)}
+.legal-section p{margin:0 0 10px;font-size:14.5px;line-height:1.7;color:var(--ink-700)}
+.legal-section ul{margin:0 0 10px;padding-left:20px;color:var(--ink-700);font-size:14.5px;line-height:1.7}
+.legal-section li + li{margin-top:6px}
+.legal-section a{color:var(--teal-700);font-weight:600;text-decoration:underline}
+.legal-section code{background:#f0fdfa;border:1px solid #cdebe5;border-radius:5px;padding:1px 5px;font-size:13px;color:var(--teal-800)}
+@media(max-width:640px){
+  .legal-card{padding:20px 18px}
+  .legal-head h1{font-size:22px}
+  .legal-nav-links{width:100%}
+  .legal-back-btn,.legal-alt-btn{flex:1;font-size:12.5px}
+}

@@ -1025,34 +1025,39 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     const globalRateKey = 'seller-rate:login-global';
     // Serialize login rate-limit check, verification, and failure increment inside blockConcurrencyWhile
     // to prevent parallel TOCTOU bursts from bypassing MAX_LOGIN_ATTEMPTS.
+    // Catch SellerError inside the gate so failed logins never reset a real Durable Object.
     return await state.blockConcurrencyWhile(async () => {
-      const now = Date.now();
-      const [rate, globalRate] = await Promise.all([
-        storage.get(rateKey),
-        storage.get(globalRateKey),
-      ]);
-      const active = rate && now - rate.time < LOGIN_WINDOW ? rate : {time: now, count: 0};
-      const globalActive = globalRate && now - globalRate.time < LOGIN_WINDOW ? globalRate : {time: now, count: 0};
-      if (active.count >= MAX_LOGIN_ATTEMPTS || globalActive.count >= MAX_GLOBAL_LOGIN_ATTEMPTS) {
-        throw new SellerError('Bạn đã nhập sai quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
-      }
-      const valid = await verifyAdminCredentials(storage, env, username, password);
-      if (!valid) {
-        await Promise.all([
-          storage.put(rateKey, {time: active.time, count: active.count + 1}),
-          storage.put(globalRateKey, {time: globalActive.time, count: globalActive.count + 1}),
+      try {
+        const now = Date.now();
+        const [rate, globalRate] = await Promise.all([
+          storage.get(rateKey),
+          storage.get(globalRateKey),
         ]);
+        const active = rate && now - rate.time < LOGIN_WINDOW ? rate : {time: now, count: 0};
+        const globalActive = globalRate && now - globalRate.time < LOGIN_WINDOW ? globalRate : {time: now, count: 0};
+        if (active.count >= MAX_LOGIN_ATTEMPTS || globalActive.count >= MAX_GLOBAL_LOGIN_ATTEMPTS) {
+          throw new SellerError('Bạn đã nhập sai quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+        }
+        const valid = await verifyAdminCredentials(storage, env, username, password);
+        if (!valid) {
+          await Promise.all([
+            storage.put(rateKey, {time: active.time, count: active.count + 1}),
+            storage.put(globalRateKey, {time: globalActive.time, count: globalActive.count + 1}),
+          ]);
+          if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+          throw new SellerError('Tài khoản hoặc mật khẩu quản trị chưa đúng.', 401);
+        }
+        if (rate) await storage.delete(rateKey);
+        const token = randomHex(32);
+        const tokenHash = await sha256(token);
+        const expiresAt = now + SESSION_TTL;
+        const admin = {username: cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80), name: 'An Tín Pharma'};
+        await storage.put('seller-session:' + tokenHash, {admin, createdAt: now, expiresAt, time: now});
         if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
-        throw new SellerError('Tài khoản hoặc mật khẩu quản trị chưa đúng.', 401);
+        return json({ok: true, token, expiresAt, admin});
+      } catch (error) {
+        return json({error: error instanceof SellerError ? error.message : 'Dịch vụ tạm thời chưa sẵn sàng.'}, error instanceof SellerError ? error.status : 503);
       }
-      if (rate) await storage.delete(rateKey);
-      const token = randomHex(32);
-      const tokenHash = await sha256(token);
-      const expiresAt = now + SESSION_TTL;
-      const admin = {username: cleanLine(env.SELLER_ADMIN_USER || 'antinpharma', 80), name: 'An Tín Pharma'};
-      await storage.put('seller-session:' + tokenHash, {admin, createdAt: now, expiresAt, time: now});
-      if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
-      return json({ok: true, token, expiresAt, admin});
     });
   }
 
@@ -1071,29 +1076,33 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
   if (path === '/seller/password') {
     const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
     const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
-    await state.blockConcurrencyWhile(async () => {
-      const now = Date.now();
-      const pwdRateKey = 'seller-rate:password';
-      const pwdRate = await storage.get(pwdRateKey);
-      const active = pwdRate && now - pwdRate.time < LOGIN_WINDOW ? pwdRate : {time: now, count: 0};
-      if (active.count >= MAX_PASSWORD_ATTEMPTS) {
-        throw new SellerError('Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+    return await state.blockConcurrencyWhile(async () => {
+      try {
+        const now = Date.now();
+        const pwdRateKey = 'seller-rate:password';
+        const pwdRate = await storage.get(pwdRateKey);
+        const active = pwdRate && now - pwdRate.time < LOGIN_WINDOW ? pwdRate : {time: now, count: 0};
+        if (active.count >= MAX_PASSWORD_ATTEMPTS) {
+          throw new SellerError('Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.', 429);
+        }
+        const valid = await verifyAdminCredentials(storage, env, session.admin.username, currentPassword);
+        if (!valid) {
+          await storage.put(pwdRateKey, {time: active.time, count: active.count + 1});
+          if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
+          throw new SellerError('Mật khẩu hiện tại chưa đúng.', 403);
+        }
+        if (pwdRate) await storage.delete(pwdRateKey);
+        const passwordHash = hashPassword(newPassword);
+        await storage.put('seller:auth', {passwordHash, updatedAt: new Date().toISOString()});
+        // Revoke all other sessions except the active one.
+        const sessions = await listPrefix(storage, 'seller-session:');
+        const others = sessions.map(([k]) => k).filter(k => k !== 'seller-session:' + tokenHash);
+        if (others.length) await storage.delete(others);
+        return json({ok: true});
+      } catch (error) {
+        return json({error: error instanceof SellerError ? error.message : 'Dịch vụ tạm thời chưa sẵn sàng.'}, error instanceof SellerError ? error.status : 503);
       }
-      const valid = await verifyAdminCredentials(storage, env, session.admin.username, currentPassword);
-      if (!valid) {
-        await storage.put(pwdRateKey, {time: active.time, count: active.count + 1});
-        if (!await storage.getAlarm()) await storage.setAlarm(now + DAY);
-        throw new SellerError('Mật khẩu hiện tại chưa đúng.', 403);
-      }
-      if (pwdRate) await storage.delete(pwdRateKey);
-      const passwordHash = hashPassword(newPassword);
-      await storage.put('seller:auth', {passwordHash, updatedAt: new Date().toISOString()});
-      // Revoke all other sessions except the active one.
-      const sessions = await listPrefix(storage, 'seller-session:');
-      const others = sessions.map(([k]) => k).filter(k => k !== 'seller-session:' + tokenHash);
-      if (others.length) await storage.delete(others);
     });
-    return json({ok: true});
   }
 
   if (path === '/seller/bootstrap') {

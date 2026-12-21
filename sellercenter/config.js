@@ -1,5 +1,5 @@
 window.ANTIN_SELLER_CONFIG = {
-  API_BASE: 'https://antin-orders.minhtran123hehe.workers.dev',
+  API_BASE: 'https://api.antinpharma.vn',
   STOREFRONT_URL: 'https://antinpharma.vn',
   CATEGORIES: [
     'Thuốc kê đơn',

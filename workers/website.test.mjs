@@ -28,6 +28,9 @@ test('serves /index.html directly with 200 OK and preserves query string', async
   assert.equal(res.headers.get('Cache-Control'), 'public, max-age=0, must-revalidate');
   assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(res.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+  assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
+  assert.match(res.headers.get('Strict-Transport-Security') || '', /max-age=31536000/);
+  assert.match(res.headers.get('Content-Security-Policy') || '', /script-src 'self' https:\/\/challenges\.cloudflare\.com/);
   assert.equal(res.headers.get('X-Robots-Tag'), null);
   assert.match(await res.text(), /An Tin Pharma/);
 });
@@ -72,16 +75,23 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
     const ghOut = join(tempRoot, 'gh');
     await buildSite({outDir: ghOut, includeCloudflareHeaders: false});
     await access(join(ghOut, 'index.html'));
+    await access(join(ghOut, 'privacy.html'));
+    await access(join(ghOut, 'terms.html'));
     await access(join(ghOut, 'catalogue.js'));
     await access(join(ghOut, 'data', 'catalogue-status.json'));
     await access(join(ghOut, 'images', 'og-share.png'));
     await assert.rejects(() => access(join(ghOut, '_headers')));
+    const publicConfigText = await readFile(join(ghOut, 'config.js'), 'utf8');
+    assert.doesNotMatch(publicConfigText, /docs\.google\.com|PRICE_FALLBACKS_VND|MISA_STOCK_SHEET_URL/);
 
     const cfOut = join(tempRoot, 'cf');
     await buildSite({outDir: cfOut, includeCloudflareHeaders: true});
     const headersText = await readFile(join(cfOut, '_headers'), 'utf8');
+    assert.match(headersText, /Strict-Transport-Security: max-age=31536000/);
     assert.match(headersText, /X-Content-Type-Options: nosniff/);
-    assert.match(headersText, /X-Frame-Options: SAMEORIGIN/);
+    assert.match(headersText, /X-Frame-Options: DENY/);
+    assert.match(headersText, /Content-Security-Policy:[\s\S]*script-src 'self' https:\/\/challenges\.cloudflare\.com/);
+    assert.doesNotMatch(headersText, /script-src[^;]*unsafe-inline/);
     assert.match(headersText, /Permissions-Policy:/);
     assert.match(headersText, /\/style\.css[\s\S]*Cache-Control: public, max-age=604800/);
     assert.match(headersText, /\/app\.js[\s\S]*Cache-Control: public, max-age=604800/);

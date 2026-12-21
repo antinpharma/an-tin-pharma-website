@@ -1,7 +1,31 @@
 import nodemailer from 'nodemailer';
-import {timingSafeEqual} from 'node:crypto';
+import {createHash, timingSafeEqual} from 'node:crypto';
 import {connect as connectTls} from 'node:tls';
 import {recipient, runCheck, MAX_DAILY_MAILS} from './price-scheduler-core.mjs';
+
+const SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+};
+
+function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return new Response(response.body, {status: response.status, statusText: response.statusText, headers});
+}
+
+function sameBearerSecret(expected, supplied) {
+  if (typeof expected !== 'string' || !expected || typeof supplied !== 'string' || !supplied) return false;
+  const a = createHash('sha256').update(`Bearer ${expected}`).digest();
+  const b = createHash('sha256').update(supplied).digest();
+  return timingSafeEqual(a, b);
+}
 
 export async function sendSchedulerMail(mail, password, createTransport = nodemailer.createTransport) {
   const transport = createTransport({host: 'smtp.gmail.com', port: 465, secure: true,
@@ -84,16 +108,19 @@ export default {
     if (request.method === 'POST' && ['/admin/check', '/admin/dispatch-check', '/admin/mail-check', '/admin/test-mail'].includes(path)) {
       const expected = env.SCHEDULER_ADMIN_KEY;
       const supplied = request.headers.get('Authorization') || '';
-      const wanted = `Bearer ${expected || ''}`;
-      if (!expected || Buffer.byteLength(supplied) !== Buffer.byteLength(wanted) ||
-          !timingSafeEqual(Buffer.from(supplied), Buffer.from(wanted))) return new Response('Unauthorized', {status: 401});
-      if (path === '/admin/mail-check') return Response.json(await sendSchedulerMail(null, env.PRICE_REPORT_APP_PASSWORD));
-      if (path === '/admin/test-mail') return singleton(env).fetch('https://internal/check?manual=1&testmail=1', {method:'POST'});
-      return singleton(env).fetch(`https://internal/check?manual=1&dispatch=${path === '/admin/dispatch-check' ? '1' : '0'}`, {method: 'POST'});
+      if (!sameBearerSecret(expected, supplied)) return withSecurityHeaders(new Response('Unauthorized', {status: 401}));
+      if (path === '/admin/mail-check') {
+        if (!env.PRICE_REPORT_APP_PASSWORD?.trim()) {
+          return withSecurityHeaders(Response.json({authenticated: false, error: 'Email credentials not configured.'}, {status: 503, headers: {'Cache-Control': 'no-store'}}));
+        }
+        return withSecurityHeaders(Response.json(await sendSchedulerMail(null, env.PRICE_REPORT_APP_PASSWORD), {headers: {'Cache-Control': 'no-store'}}));
+      }
+      if (path === '/admin/test-mail') return withSecurityHeaders(await singleton(env).fetch('https://internal/check?manual=1&testmail=1', {method:'POST'}));
+      return withSecurityHeaders(await singleton(env).fetch(`https://internal/check?manual=1&dispatch=${path === '/admin/dispatch-check' ? '1' : '0'}`, {method: 'POST'}));
     }
-    if (request.method !== 'GET') return new Response('Method not allowed', {status: 405});
-    if (!['/', '/health'].includes(path)) return new Response('Not found', {status: 404});
+    if (request.method !== 'GET') return withSecurityHeaders(new Response('Method not allowed', {status: 405}));
+    if (!['/', '/health'].includes(path)) return withSecurityHeaders(new Response('Not found', {status: 404}));
     // Unauthenticated HTTP access is read-only; admin operations require a separate secret.
-    return singleton(env).fetch('https://internal/health');
+    return withSecurityHeaders(await singleton(env).fetch('https://internal/health'));
   }
 };

@@ -172,11 +172,14 @@ export class CustomerAccounts{
       const identifier=normalizeIdentifier(body.identifier??body.phone??body.email);
       const idHash=await digest(identifier.kind+':'+identifier.value);
       await this.rate('reset-id:'+idHash,3,15*60000);
+      const now=Date.now();
+      const cdKey='reset-cd:'+idHash;
+      const cd=await storage.get(cdKey);
+      if(cd&&cd.until>now)throw new AccountError('Bạn vừa yêu cầu mã đặt lại mật khẩu. Vui lòng chờ 1 phút rồi thử lại.',429);
+      await storage.put(cdKey,{until:now+60000});
+      await this.ensureAlarm(now);
       const user=await this.findUserByIdentifier(identifier);
       if(!user)return json({ok:true,found:false});
-      const existing=await storage.get('reset:'+user.id);
-      const now=Date.now();
-      if(existing&&now-existing.createdAt<60000)throw new AccountError('Bạn vừa yêu cầu mã đặt lại mật khẩu. Vui lòng chờ 1 phút rồi thử lại.',429);
       const code=randomResetCode();
       const salt=randomHex(16);
       const codeHash=await digest(salt+':'+code);
@@ -187,6 +190,8 @@ export class CustomerAccounts{
     if(path==='/auth/reset/confirm'){
       await this.rate('reset-confirm:'+client,10,15*60000);
       const identifier=normalizeIdentifier(body.identifier??body.phone??body.email);
+      const idHash=await digest(identifier.kind+':'+identifier.value);
+      await this.rate('reset-confirm-id:'+idHash,10,15*60000);
       const code=clean(body.code).replace(/\s+/g,'');
       if(!/^\d{6}$/.test(code))throw new AccountError('Mã xác nhận cần gồm đúng 6 chữ số.');
       validatePassword(body.password);
@@ -257,6 +262,7 @@ export class CustomerAccounts{
       return json({ok:true});
     }
     if(path==='/auth/profile'){
+      await this.rate('profile:'+user.id,15,15*60000);
       const nextProfile=validateProfile(body);
       const nextEmail=body.email!==undefined?normalizeEmail(body.email,false):(user.email||'');
       const prevEmail=user.email||'';
@@ -294,7 +300,7 @@ export class CustomerAccounts{
     const now=Date.now();
     this.alarmSet=false;
     for(const [k,v] of this.sessionRates)if(v.until<=now)this.sessionRates.delete(k);
-    for(const prefix of ['session:','rate:','reset:']){
+    for(const prefix of ['session:','rate:','reset:','reset-cd:']){
       let startAfter;
       do{
         const rows=await this.state.storage.list({prefix,limit:500,...(startAfter?{startAfter}:{})});

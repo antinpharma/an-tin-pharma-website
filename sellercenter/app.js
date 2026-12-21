@@ -10,14 +10,26 @@ const CATEGORIES = Array.isArray(CFG.CATEGORIES) && CFG.CATEGORIES.length
   ? CFG.CATEGORIES
   : ['Thuốc kê đơn', 'Thuốc không kê đơn', 'Thực phẩm chức năng', 'Dược mỹ phẩm', 'Thiết bị và vật tư y tế', 'Hàng tiêu dùng', 'Khác'];
 const TOKEN_KEY = 'antin-seller-token-v1';
+const HINT_KEY = 'antin-seller-hint-v2';
 const BOOT_CACHE_KEY = 'antin-seller-boot-cache-v1';
 const CATALOGUE_CACHE_KEY = 'antin-seller-catalogue-cache-v1';
 const BOOT_CACHE_MAX_AGE = 30 * 60000;
+const COOKIE_MODE = (() => {
+  try {
+    const apiHost = new URL(API_BASE).hostname.toLowerCase();
+    const pageHost = location.hostname.toLowerCase();
+    return location.protocol === 'https:' && apiHost === 'api.antinpharma.vn' &&
+      (pageHost === 'sellercenter.antinpharma.vn' || pageHost.endsWith('.antinpharma.vn'));
+  } catch {
+    return false;
+  }
+})();
 let productSearchTimer = null;
 let reportSearchTimer = null;
 
 const state = {
   token: '',
+  cookieAuth: false,
   admin: null,
   view: 'products',
   baseProducts: [],
@@ -114,10 +126,13 @@ function formatDateTime(iso) {
 function resolveImgUrl(url) {
   const raw = String(url || '').trim();
   if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) return raw;
   if (raw.startsWith('/media/')) return API_BASE + raw;
   if (raw.startsWith('images/')) return `${STOREFRONT_URL}/${raw}`;
-  return raw;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return parsed.href;
+  } catch {}
+  return '';
 }
 
 function parsePricePreview(raw) {
@@ -144,11 +159,12 @@ function getGroupLabel(product) {
 async function apiPost(path, body = {}, {auth = true} = {}) {
   const headers = {'Content-Type': 'application/json'};
   if (auth && state.token) headers.Authorization = `Bearer ${state.token}`;
+  const payload = COOKIE_MODE && path === '/seller/login' ? {...body, authMode: 'cookie'} : body;
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
-    credentials: 'omit',
+    body: JSON.stringify(payload),
+    credentials: COOKIE_MODE ? 'include' : 'omit',
     signal: AbortSignal.timeout(45000),
   });
   const data = await res.json().catch(() => ({}));
@@ -164,23 +180,32 @@ async function apiPost(path, body = {}, {auth = true} = {}) {
 }
 
 function saveSession(token) {
-  state.token = token;
-  try { localStorage.setItem(TOKEN_KEY, token); } catch {}
+  if (COOKIE_MODE) {
+    state.token = '';
+    state.cookieAuth = true;
+    try { localStorage.setItem(HINT_KEY, '1'); localStorage.removeItem(TOKEN_KEY); } catch {}
+    return;
+  }
+  state.token = token || '';
+  state.cookieAuth = false;
+  try { localStorage.setItem(TOKEN_KEY, state.token); } catch {}
 }
 
 function clearSession() {
   state.token = '';
+  state.cookieAuth = false;
   state.admin = null;
-  try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(HINT_KEY); } catch {}
   try { sessionStorage.removeItem(BOOT_CACHE_KEY); } catch {}
 }
 
 function saveBootCache() {
-  if (!state.token || !state.baseProducts.length) return;
+  const sessionKey = state.cookieAuth ? 'cookie' : state.token.slice(0, 12);
+  if (!sessionKey || !state.baseProducts.length) return;
   try {
     sessionStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({
       ts: Date.now(),
-      tokenPrefix: state.token.slice(0, 12),
+      tokenPrefix: sessionKey,
       admin: state.admin,
       sheetPrices: state.sheetPrices,
       bdStocks: state.bdStocks,
@@ -208,14 +233,14 @@ function saveBootCache() {
   } catch {}
 }
 
-function restoreBootCache(token) {
-  if (!token) return false;
+function restoreBootCache(sessionKey) {
+  if (!sessionKey) return false;
   try {
     const raw = sessionStorage.getItem(BOOT_CACHE_KEY);
     const cat = readCatalogueCache();
     if (!raw || !cat?.products?.length) return false;
     const snap = JSON.parse(raw);
-    if (!snap || snap.tokenPrefix !== token.slice(0, 12)) return false;
+    if (!snap || snap.tokenPrefix !== sessionKey) return false;
     if (!Number.isFinite(snap.ts) || Date.now() - snap.ts > BOOT_CACHE_MAX_AGE) return false;
     state.admin = snap.admin || null;
     state.baseProducts = cat.products;
@@ -3537,6 +3562,23 @@ async function init() {
   bindAsyncClassificationScripts();
   bindEvents();
 
+  if (COOKIE_MODE) {
+    try { localStorage.removeItem(TOKEN_KEY); } catch {}
+    let hasHint = false;
+    try { hasHint = localStorage.getItem(HINT_KEY) === '1'; } catch {}
+    if (!hasHint) {
+      showLogin();
+      return;
+    }
+    state.cookieAuth = true;
+    showApp();
+    const hydrated = restoreBootCache('cookie');
+    if (hydrated) rebuildProducts();
+    setView('products');
+    await loadBootstrap({silent: hydrated});
+    return;
+  }
+
   let savedToken = '';
   try { savedToken = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
   if (!savedToken) {
@@ -3545,7 +3587,7 @@ async function init() {
   }
   state.token = savedToken;
   showApp();
-  const hydrated = restoreBootCache(savedToken);
+  const hydrated = restoreBootCache(savedToken.slice(0, 12));
   if (hydrated) rebuildProducts();
   setView('products');
   // Skip redundant /seller/me round-trip: /seller/bootstrap validates the session directly (401 -> loginGate).

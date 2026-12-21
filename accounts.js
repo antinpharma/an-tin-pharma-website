@@ -1,26 +1,107 @@
-/* Customer profiles stay on the server. Browser stores only the 8-hour session token. */
+/* Customer profiles stay on the server. On antinpharma.vn, sessions use HttpOnly Secure SameSite=Lax cookies on api.antinpharma.vn; cross-site mirrors fall back to Bearer tokens. */
 (()=>{
-  const key='antin-account-session-v1',dialog=document.getElementById('accountDialog');
+  const legacyKey='antin-account-session-v1',hintKey='antin-account-hint-v2',dialog=document.getElementById('accountDialog');
   const feedback=document.getElementById('accountFeedback');
-  let token='',profile=null,busy=false,locationData=null,locationPromise=null;
-  function readStoredToken(){
-    try{const v=localStorage.getItem(key);if(v)return v;}catch{}
+  const apiBase=new URL(window.ANTIN_CONFIG.ORDER_API_URL).origin;
+  const cookieMode=(()=>{
     try{
-      const legacy=sessionStorage.getItem(key)||'';
-      if(legacy){try{localStorage.setItem(key,legacy);sessionStorage.removeItem(key);}catch{}return legacy;}
+      const apiHost=new URL(apiBase).hostname.toLowerCase();
+      const pageHost=location.hostname.toLowerCase();
+      return location.protocol==='https:' && apiHost==='api.antinpharma.vn' &&
+        (pageHost==='antinpharma.vn' || pageHost.endsWith('.antinpharma.vn'));
+    }catch{return false;}
+  })();
+
+  /* Shared explicit Cloudflare Turnstile helper for accounts & feedback forms. */
+  const turnstileWidgets=new Map();
+  function turnstileSitekey(){return String(window.ANTIN_CONFIG?.TURNSTILE_SITEKEY||'').trim();}
+  function mountTurnstile(containerId,action){
+    const sitekey=turnstileSitekey();
+    if(!sitekey)return;
+    const container=document.getElementById(containerId);
+    if(!container)return;
+    const existing=turnstileWidgets.get(containerId);
+    if(existing?.widgetId!==undefined)return;
+    const entry=existing||{action,token:'',widgetId:undefined,waiting:false};
+    turnstileWidgets.set(containerId,entry);
+    if(entry.waiting)return;
+    entry.waiting=true;
+    let tries=0;
+    const tryRender=()=>{
+      if(entry.widgetId!==undefined){entry.waiting=false;return;}
+      if(window.turnstile&&typeof window.turnstile.render==='function'){
+        entry.waiting=false;
+        container.replaceChildren();
+        try{
+          entry.widgetId=window.turnstile.render(container,{
+            sitekey,action,theme:'light',language:'vi',
+            callback:value=>{entry.token=String(value||'');},
+            'expired-callback':()=>{entry.token='';},
+            'error-callback':()=>{entry.token='';},
+          });
+        }catch{}
+        return;
+      }
+      if(++tries<40)setTimeout(tryRender,200);
+      else entry.waiting=false;
+    };
+    tryRender();
+  }
+  function getTurnstileToken(containerId){
+    const entry=turnstileWidgets.get(containerId);
+    if(!entry)return '';
+    if(entry.token)return entry.token;
+    if(entry.widgetId!==undefined&&window.turnstile&&typeof window.turnstile.getResponse==='function'){
+      try{return String(window.turnstile.getResponse(entry.widgetId)||'');}catch{}
+    }
+    return '';
+  }
+  function resetTurnstile(containerId){
+    const entry=turnstileWidgets.get(containerId);
+    if(!entry)return;
+    entry.token='';
+    if(entry.widgetId!==undefined&&window.turnstile&&typeof window.turnstile.reset==='function'){
+      try{window.turnstile.reset(entry.widgetId);}catch{}
+    }
+  }
+  window.AntinTurnstile={enabled:()=>Boolean(turnstileSitekey()),mount:mountTurnstile,getToken:getTurnstileToken,reset:resetTurnstile};
+
+  let token='',cookieSigned=false,profile=null,busy=false,locationData=null,locationPromise=null;
+  function readStoredToken(){
+    if(cookieMode){
+      // Never persist bearer tokens in browser storage when HttpOnly cookies are active.
+      try{localStorage.removeItem(legacyKey);}catch{}
+      try{sessionStorage.removeItem(legacyKey);}catch{}
+      return '';
+    }
+    try{const v=localStorage.getItem(legacyKey);if(v)return v;}catch{}
+    try{
+      const legacy=sessionStorage.getItem(legacyKey)||'';
+      if(legacy){try{localStorage.setItem(legacyKey,legacy);sessionStorage.removeItem(legacyKey);}catch{}return legacy;}
     }catch{}
     return '';
   }
-  function saveStoredToken(value){
-    try{localStorage.setItem(key,value);try{sessionStorage.removeItem(key);}catch{}return;}catch{}
-    try{sessionStorage.setItem(key,value);}catch{}
+  function readCookieHint(){
+    if(!cookieMode)return false;
+    try{return localStorage.getItem(hintKey)==='1';}catch{return false;}
   }
-  function clearStoredToken(){
-    try{localStorage.removeItem(key);}catch{}
-    try{sessionStorage.removeItem(key);}catch{}
+  function saveSessionState(nextToken){
+    if(cookieMode){
+      token='';cookieSigned=true;
+      try{localStorage.setItem(hintKey,'1');localStorage.removeItem(legacyKey);}catch{}
+      try{sessionStorage.removeItem(legacyKey);}catch{}
+      return;
+    }
+    token=nextToken||'';
+    try{localStorage.setItem(legacyKey,token);try{sessionStorage.removeItem(legacyKey);}catch{}return;}catch{}
+    try{sessionStorage.setItem(legacyKey,token);}catch{}
+  }
+  function clearStoredSession(){
+    try{localStorage.removeItem(legacyKey);localStorage.removeItem(hintKey);}catch{}
+    try{sessionStorage.removeItem(legacyKey);}catch{}
   }
   token=readStoredToken();
-  const apiBase=new URL(window.ANTIN_CONFIG.ORDER_API_URL).origin;
+  cookieSigned=readCookieHint();
   const $=id=>document.getElementById(id);
   const report=(message,error=false)=>{feedback.textContent=message;feedback.dataset.error=String(error);if(message&&dialog.open)feedback.scrollIntoView({block:'nearest'});};
   function emit(){
@@ -31,28 +112,34 @@
     window.dispatchEvent(new CustomEvent('antin-account-changed',{detail:profile}));
   }
   function clear(){
-    token='';profile=null;clearStoredToken();
+    token='';cookieSigned=false;profile=null;clearStoredSession();
     dialog.querySelectorAll('form').forEach(form=>form.reset());$('accountWelcome').textContent='';
     dialog.querySelectorAll('details').forEach(details=>details.open=false);emit();
   }
   function accept(data){
-    if(data.token){token=data.token;saveStoredToken(token);}
+    if(data.authMode==='cookie'||cookieMode)saveSessionState('');
+    else if(data.token)saveSessionState(data.token);
     if(data.profile)profile=data.profile;
     emit();
   }
   async function request(action,body={}){
-    const sessionToken=token,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
+    const sessionToken=token,wasCookie=cookieSigned,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
+    const payload=cookieMode&&['login','register','password','reset/confirm'].includes(action)?{...body,authMode:'cookie'}:body;
     try{
-    const response=await fetch(apiBase+'/auth/'+action,{
-      method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},
-      body:JSON.stringify(body),credentials:'omit',redirect:'error',signal:controller.signal
-    });
-    const result=await response.json().catch(()=>({}));
-    if(!response.ok||!result.ok){
-      if(response.status===401&&!['login','register','reset/request','reset/confirm'].includes(action)&&token===sessionToken)clear();
-      const error=new Error(result.error||'Chưa thực hiện được yêu cầu. Vui lòng thử lại.');error.status=response.status;throw error;
-    }
-    return result;
+      const response=await fetch(apiBase+'/auth/'+action,{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},
+        body:JSON.stringify(payload),
+        credentials:cookieMode?'include':'omit',
+        redirect:'error',
+        signal:controller.signal
+      });
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok||!result.ok){
+        if(response.status===401&&!['login','register','reset/request','reset/confirm'].includes(action)&&(token===sessionToken&&cookieSigned===wasCookie))clear();
+        const error=new Error(result.error||'Chưa thực hiện được yêu cầu. Vui lòng thử lại.');error.status=response.status;throw error;
+      }
+      return result;
     }finally{clearTimeout(timeout);}
   }
   function addOptions(select,rows,placeholder){
@@ -87,7 +174,9 @@
     $('profileView').hidden=!signed;
     document.querySelectorAll('.account-tabs button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accountView===name)));
     report('');
+    if(name==='register'&&!signed)mountTurnstile('registerTurnstile','register');
     if(isReset){
+      mountTurnstile('resetTurnstile','reset_request');
       const typed=$('loginPhone').value.trim();
       if(typed&&!$('resetIdentifier').value.trim())$('resetIdentifier').value=typed;
     }
@@ -133,11 +222,27 @@
   $('registerForm').addEventListener('submit',event=>{
     event.preventDefault();if(!checkConfirmation(event.target))return;
     const body=values(event.target);body.consent=event.target.elements.namedItem('consent').checked;
-    run(async()=>{accept(await request('register',body));event.target.reset();wards('register');wipePasswords();dialog.close();});
+    if(turnstileSitekey()){
+      const tsToken=getTurnstileToken('registerTurnstile');
+      if(!tsToken){mountTurnstile('registerTurnstile','register');report('Vui lòng chờ hoặc hoàn tất xác minh bảo mật phía trên rồi bấm Đăng ký lại.',true);return;}
+      body['cf-turnstile-response']=tsToken;
+    }
+    run(async()=>{
+      try{accept(await request('register',body));event.target.reset();wards('register');wipePasswords();dialog.close();}
+      finally{resetTurnstile('registerTurnstile');}
+    });
   });
   $('resetRequestForm').addEventListener('submit',event=>{
     event.preventDefault();const body=values(event.target);
-    run(async()=>{const res=await request('reset/request',body);report(res.message||'Đã gửi yêu cầu mã xác nhận.');$('resetCode').focus();});
+    if(turnstileSitekey()){
+      const tsToken=getTurnstileToken('resetTurnstile');
+      if(!tsToken){mountTurnstile('resetTurnstile','reset_request');report('Vui lòng chờ hoặc hoàn tất xác minh bảo mật phía trên rồi bấm gửi lại.',true);return;}
+      body['cf-turnstile-response']=tsToken;
+    }
+    run(async()=>{
+      try{const res=await request('reset/request',body);report(res.message||'Đã gửi yêu cầu mã xác nhận.');$('resetCode').focus();}
+      finally{resetTurnstile('resetTurnstile');}
+    });
   });
   $('resetConfirmForm').addEventListener('submit',event=>{
     event.preventDefault();if(!checkConfirmation(event.target))return;
@@ -170,7 +275,16 @@
   }));
   document.querySelector('.forgot-password').href=window.ANTIN_CONFIG.ZALO_URL;
   window.addEventListener('storage',event=>{
-    if(event.key!==key)return;
+    if(cookieMode){
+      if(event.key!==hintKey)return;
+      if(event.newValue!=='1'){if(cookieSigned||profile)clear();return;}
+      if(!profile){
+        cookieSigned=true;
+        request('me').then(data=>{if(cookieSigned)accept(data);}).catch(()=>{});
+      }
+      return;
+    }
+    if(event.key!==legacyKey)return;
     const nextToken=event.newValue||'';
     if(!nextToken){if(token||profile)clear();return;}
     if(nextToken!==token){
@@ -178,16 +292,17 @@
       request('me').then(data=>{if(token===nextToken)accept(data);}).catch(()=>{});
     }
   });
+  const initialHasSession=Boolean(token||cookieSigned);
   const initialToken=token;
   async function restoreSession(){
-    if(!initialToken) return;
+    if(!initialHasSession)return;
     for(let attempt=0;attempt<2;attempt++){
       try{
         const data=await request('me');
-        if(token===initialToken) accept(data);
+        if(cookieMode?cookieSigned:(token===initialToken))accept(data);
         return;
       }catch(error){
-        if(attempt===0 && token===initialToken && (!error?.status || error.status>=500)){
+        if(attempt===0&&(cookieMode?cookieSigned:(token===initialToken))&&(!error?.status||error.status>=500)){
           await new Promise(r=>setTimeout(r,700));
           continue;
         }
@@ -196,5 +311,12 @@
     }
   }
   const ready=restoreSession();
-  window.AntinAccount={open,ready,get profile(){return profile;},hasToken:()=>Boolean(token),headers:()=>token?{Authorization:'Bearer '+token}:{},expire:clear};
+  window.AntinAccount={
+    open,ready,
+    get profile(){return profile;},
+    hasToken:()=>Boolean(token||cookieSigned),
+    credentials:()=>cookieMode?'include':'omit',
+    headers:()=>token?{Authorization:'Bearer '+token}:{},
+    expire:clear
+  };
 })();
