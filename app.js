@@ -1076,6 +1076,15 @@ function refreshGroupFilters(candidates,resultCount){
 }
 
 /* Order Form & Direct Ordering */
+function selectedShippingFromAccount(account){
+  if(!account) return null;
+  const list=Array.isArray(account.shippingAddresses)&&account.shippingAddresses.length?account.shippingAddresses:[];
+  const sel=document.getElementById('orderShippingSelect');
+  const chosenId=sel&&!sel.hidden?sel.value:'';
+  return (chosenId?list.find(a=>a.id===chosenId):null)||list.find(a=>a.isDefault)||list[0]||{
+    id:'default',name:account.name,phone:account.phone,address:account.address,ward:account.ward,province:account.province
+  };
+}
 function refreshOrderForm(){
   const enabled=Boolean(CONFIG.ORDER_API_URL);
   const account=window.AntinAccount?.profile;
@@ -1085,12 +1094,42 @@ function refreshOrderForm(){
   document.getElementById('sendOrder').textContent=orderSending?'Đang gửi yêu cầu…':orderSubmitted?'Đã gửi yêu cầu':account?'Gửi yêu cầu đặt hàng':'Đăng nhập để gửi đơn';
   document.getElementById('newOrder').hidden=!orderSubmitted;
   document.getElementById('editOrderAccount').disabled=orderSending;
-  document.getElementById('customerName').value=account?.name||'';
-  document.getElementById('customerPhone').value=account?.phone||'';
-  document.getElementById('orderAccountNote').textContent=account?'Đơn sẽ được gửi bằng thông tin trong tài khoản của bạn.':'Vui lòng đăng nhập hoặc đăng ký tài khoản để gửi yêu cầu đặt hàng.';
+  const shipList=Array.isArray(account?.shippingAddresses)?account.shippingAddresses:[];
+  const sel=document.getElementById('orderShippingSelect');
+  const selLabel=document.getElementById('orderShippingSelectLabel');
+  if(sel&&selLabel){
+    if(account&&shipList.length>1){
+      const prevVal=sel.value;
+      sel.replaceChildren(...shipList.map(a=>new Option(`${a.isDefault?'[Mặc định] ':''}${a.name} — ${[a.address,a.ward,a.province].filter(Boolean).join(', ')}`,a.id)));
+      sel.value=shipList.some(a=>a.id===prevVal)?prevVal:(shipList.find(a=>a.isDefault)?.id||shipList[0].id);
+      sel.hidden=false;selLabel.hidden=false;sel.disabled=orderSending;
+    }else{
+      sel.hidden=true;selLabel.hidden=true;
+    }
+  }
+  const chosen=selectedShippingFromAccount(account);
+  document.getElementById('customerName').value=chosen?.name||account?.name||'';
+  document.getElementById('customerPhone').value=chosen?.phone||account?.phone||'';
+  document.getElementById('orderAccountNote').textContent=account?'Đơn sẽ được gửi bằng thông tin doanh nghiệp & giao hàng trong tài khoản của bạn.':'Vui lòng đăng nhập hoặc đăng ký tài khoản doanh nghiệp để gửi yêu cầu đặt hàng.';
+  const bizNote=document.getElementById('orderBusinessNote');
+  if(bizNote){
+    const biz=account?.business;
+    if(account&&biz?.businessName){
+      bizNote.hidden=false;
+      bizNote.textContent=`Đơn vị: ${[biz.entityType,biz.businessName,biz.taxCode?`MST ${biz.taxCode}`:''].filter(Boolean).join(' · ')}`;
+    }else bizNote.hidden=true;
+  }
+  const invNote=document.getElementById('orderInvoiceNote');
+  if(invNote){
+    const inv=account?.invoice;
+    if(account&&inv?.companyName&&inv?.taxCode){
+      invNote.hidden=false;
+      invNote.textContent=`Xuất HĐ VAT: ${inv.companyName} · MST ${inv.taxCode}`;
+    }else invNote.hidden=true;
+  }
   document.getElementById('editOrderAccount').hidden=!account;
   document.getElementById('orderAddress').hidden=!account;
-  document.getElementById('orderAddress').textContent=account?[account.address,account.ward,account.province].join(', '):'';
+  document.getElementById('orderAddress').textContent=chosen?[chosen.address,chosen.ward,chosen.province].filter(Boolean).join(', '):'';
   document.querySelector('.cart-products').inert=orderSending;
   document.getElementById('customerName').disabled=orderSending;
   document.getElementById('customerPhone').disabled=orderSending;
@@ -1138,7 +1177,8 @@ async function sendDirectOrder(event){
     return;
   }
   const account=window.AntinAccount.profile;
-  const customer={name:account.name,phone:account.phone,address:[account.address,account.ward,account.province].join(', ')};
+  const chosenShip=selectedShippingFromAccount(account);
+  const customer={name:chosenShip?.name||account.name,phone:chosenShip?.phone||account.phone,address:[chosenShip?.address||account.address,chosenShip?.ward||account.ward,chosenShip?.province||account.province].filter(Boolean).join(', ')};
   feedback.dataset.error='true';
   if(customer.name.length<2 || !/^(?:0|\+84)[0-9]{9}$/.test(customer.phone)){
     feedback.textContent='Vui lòng nhập tên và số điện thoại Việt Nam hợp lệ.';return;
@@ -1146,7 +1186,8 @@ async function sendDirectOrder(event){
   if(rows.some(row=>!row.product.productId)){
     feedback.textContent='Một sản phẩm cần được kiểm tra mã. Vui lòng chọn Liên hệ Zalo để được hỗ trợ.';return;
   }
-  const payload={customer,accountId:window.AntinAccount.profile.id,items:rows.map(row=>({productId:String(row.product.productId),quantity:row.quantity})).sort((a,b)=>a.productId.localeCompare(b.productId))};
+  const shippingAddressId=chosenShip?.id&&chosenShip.id!=='default'?chosenShip.id:'';
+  const payload={customer,accountId:window.AntinAccount.profile.id,...(shippingAddressId?{shippingAddressId}:{}),items:rows.map(row=>({productId:String(row.product.productId),quantity:row.quantity})).sort((a,b)=>a.productId.localeCompare(b.productId))};
   orderSending=true;refreshOrderForm();feedback.dataset.error='false';feedback.textContent='Đang gửi danh sách đến An Tín Pharma…';
   let requestId='';
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),180000);
@@ -2003,7 +2044,8 @@ document.getElementById('newOrder').addEventListener('click',()=>{
   cartRows(true).forEach(row=>cart.delete(row.key));
   resetOrderFeedback();saveCart();renderCart();closeCart();
 });
-document.getElementById('editOrderAccount').addEventListener('click',()=>window.AntinAccount?.open('profile'));
+document.getElementById('editOrderAccount').addEventListener('click',()=>window.AntinAccount?.open('profile','shipping'));
+document.getElementById('orderShippingSelect')?.addEventListener('change',()=>refreshOrderForm());
 
 window.addEventListener('antin-account-changed',event=>{
   const nextId=event.detail?.id||null;

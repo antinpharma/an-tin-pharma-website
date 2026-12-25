@@ -28,11 +28,11 @@
   <meta name="twitter:description" content="Tra cứu hoạt chất, chỉ định, phân loại thuốc kê đơn &amp; không kê đơn. Đăng nhập để xem giá và đặt hàng tại antinpharma.vn.">
   <meta name="twitter:image" content="https://antinpharma.vn/images/og-share.png">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
-  <link rel="preload" href="style.css?v=20261220-sec-1" as="style">
+  <link rel="preload" href="style.css?v=20261225-b2b-account-1" as="style">
   <link rel="preload" href="catalogue.js?v=2b075828f180" as="script">
-  <link rel="preload" href="app.js?v=20261220-sec-1" as="script">
+  <link rel="preload" href="app.js?v=20261225-b2b-account-1" as="script">
   <link rel="preload" href="https://api.antinpharma.vn/catalog/overlay" as="fetch" crossorigin>
-  <link rel="stylesheet" href="style.css?v=20261220-sec-1">
+  <link rel="stylesheet" href="style.css?v=20261225-b2b-account-1">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"An Tín Pharma","url":"https://antinpharma.vn/","logo":"https://antinpharma.vn/logo.svg","sameAs":["https://www.facebook.com/profile.php?id=61594629503087","https://zalo.me/4421242006656427924"]}</script>
 </head>
 <body>
@@ -550,15 +550,19 @@
       <div class="summary-row summary-total"><span>Tạm tính</span><strong id="selectedTotal">0đ</strong></div>
       <p class="price-note" id="cartPriceNote">Giá được xác nhận khi liên hệ.</p>
       <form id="directOrderForm" class="direct-order" hidden>
-        <h3>Thông tin liên hệ</h3>
+        <h3>Thông tin liên hệ &amp; giao hàng</h3>
         <p id="orderAccountNote">Vui lòng đăng nhập để gửi yêu cầu đặt hàng.</p>
-        <label for="customerName">Tên khách hàng</label>
+        <p id="orderBusinessNote" class="order-b2b-note" hidden></p>
+        <label for="orderShippingSelect" id="orderShippingSelectLabel" hidden>Chọn địa chỉ giao hàng</label>
+        <select id="orderShippingSelect" hidden></select>
+        <label for="customerName">Người nhận hàng</label>
         <input id="customerName" name="name" autocomplete="name" readonly placeholder="Họ tên trong tài khoản">
-        <label for="customerPhone">Số điện thoại</label>
+        <label for="customerPhone">Số điện thoại nhận hàng</label>
         <input id="customerPhone" name="phone" type="tel" autocomplete="tel" readonly placeholder="Số điện thoại trong tài khoản">
         <p id="orderAddress" hidden></p>
-        <button class="account-link" id="editOrderAccount" type="button" hidden>Cập nhật thông tin nhận hàng</button>
-        <p>Tên, số điện thoại và danh sách sản phẩm sẽ được gửi đến An Tín Pharma để liên hệ xác nhận yêu cầu.</p>
+        <p id="orderInvoiceNote" class="order-b2b-note" hidden></p>
+        <button class="account-link" id="editOrderAccount" type="button" hidden>Quản lý hồ sơ doanh nghiệp, hoá đơn &amp; giao hàng</button>
+        <p>Thông tin doanh nghiệp, người nhận, xuất hoá đơn (nếu có) và danh sách sản phẩm sẽ được gửi đến An Tín Pharma để liên hệ xác nhận yêu cầu.</p>
       </form>
       <p class="checkout-help">Nếu muốn trao đổi trực tiếp, chọn “Liên hệ Zalo” để sao chép danh sách và mở cuộc trò chuyện. Bạn có thể dán danh sách để được tư vấn.</p>
       <details id="orderPreview">
@@ -605,33 +609,236 @@
 </dialog>
 
 <dialog class="account-dialog" id="accountDialog" aria-labelledby="accountTitle">
-  <div class="account-heading"><div><small>AN TÍN PHARMA</small><h2 id="accountTitle">Đăng nhập</h2></div><button class="icon-button" id="closeAccount" type="button" aria-label="Đóng tài khoản">×</button></div>
-  <div class="account-tabs" id="accountTabs"><button type="button" data-account-view="login" aria-pressed="true">Đăng nhập</button><button type="button" data-account-view="register" aria-pressed="false">Đăng ký</button></div>
+  <div class="account-heading"><div><small>AN TÍN PHARMA · KHÁCH HÀNG DOANH NGHIỆP DƯỢC</small><h2 id="accountTitle">Đăng nhập</h2></div><button class="icon-button" id="closeAccount" type="button" aria-label="Đóng tài khoản">×</button></div>
+  <div class="account-tabs" id="accountTabs"><button type="button" data-account-view="login" aria-pressed="true">Đăng nhập</button><button type="button" data-account-view="register" aria-pressed="false">Đăng ký doanh nghiệp</button></div>
   <div class="account-content">
     <form id="loginForm" class="account-form">
-      <p>Đăng nhập để xem giá sản phẩm, lưu thông tin và gửi yêu cầu đặt hàng.</p>
+      <p>Đăng nhập để xem giá sỉ dược phẩm, quản lý hồ sơ doanh nghiệp và gửi yêu cầu đặt hàng.</p>
       <label for="loginPhone">Số điện thoại hoặc Email</label><input id="loginPhone" name="identifier" type="text" autocomplete="username" inputmode="email" required maxlength="120" placeholder="Nhập số điện thoại hoặc email">
       <label for="loginPassword">Mật khẩu</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="Nhập mật khẩu">
       <label class="check-label"><input type="checkbox" data-show-password="loginForm"> Hiện mật khẩu</label>
       <button class="btn account-submit" type="submit">Đăng nhập</button>
       <button class="account-link" type="button" data-account-view="reset">Quên mật khẩu? Lấy lại mật khẩu</button>
-      <button class="account-link" type="button" data-account-view="register">Chưa có tài khoản? Đăng ký ngay</button>
+      <button class="account-link" type="button" data-account-view="register">Chưa có tài khoản? Đăng ký mua hàng doanh nghiệp</button>
     </form>
-    <form id="registerForm" class="account-form" hidden>
-      <label for="registerName">Họ và tên</label><input id="registerName" name="name" autocomplete="name" required minlength="2" maxlength="80" placeholder="Nhập họ tên">
-      <label for="registerPhone">Số điện thoại</label><input id="registerPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" required maxlength="20" placeholder="VD: 0905123456">
-      <label for="registerEmail">Email <small>(không bắt buộc — dùng để đăng nhập nhanh)</small></label><input id="registerEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="VD: tenban@gmail.com">
-      <label for="registerProvince">Tỉnh/Thành phố</label><select id="registerProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
-      <label for="registerWard">Xã/Phường</label><select id="registerWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
-      <label for="registerAddress">Địa chỉ cụ thể</label><input id="registerAddress" name="address" autocomplete="street-address" required minlength="5" maxlength="200" placeholder="Số nhà, đường, thôn/tổ…">
-      <label for="registerPassword">Mật khẩu</label><input id="registerPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự" aria-describedby="passwordHint">
-      <small id="passwordHint">Ít nhất 8 ký tự, dễ nhớ với bạn.</small>
-      <label for="registerConfirm">Nhập lại mật khẩu</label><input id="registerConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Nhập lại mật khẩu">
-      <label class="check-label"><input type="checkbox" data-show-password="registerForm"> Hiện mật khẩu</label>
-      <label class="check-label"><input name="consent" type="checkbox" required> Tôi đồng ý với <a href="terms.html" target="_blank" rel="noopener noreferrer">Điều khoản sử dụng</a> và <a href="privacy.html" target="_blank" rel="noopener noreferrer">Chính sách bảo mật</a> để An Tín lưu thông tin tài khoản và xử lý yêu cầu đặt hàng.</label>
+
+    <form id="registerForm" class="account-form b2b-register-form" hidden>
+      <div class="b2b-intro-banner">
+        <strong>Đăng ký mua hàng dược phẩm (B2B)</strong>
+        <p>Vui lòng cung cấp đầy đủ 4 nhóm thông tin theo quy định phân phối dược phẩm: <b>1. Thông tin doanh nghiệp</b>, <b>2. Thông tin xuất hoá đơn</b>, <b>3. Thông tin tài khoản</b>, <b>4. Thông tin giao hàng</b>.</p>
+        <div class="b2b-step-pills" aria-label="Các mục đăng ký">
+          <a href="#regSec1">1. Doanh nghiệp</a>
+          <a href="#regSec2">2. Xuất hoá đơn</a>
+          <a href="#regSec3">3. Tài khoản</a>
+          <a href="#regSec4">4. Giao hàng</a>
+        </div>
+      </div>
+
+      <!-- SECTION 1: THÔNG TIN DOANH NGHIỆP -->
+      <fieldset class="b2b-card" id="regSec1">
+        <legend class="b2b-card-title"><span class="b2b-step-num">1</span> Thông tin doanh nghiệp</legend>
+        <div class="b2b-grid-2">
+          <div class="b2b-field">
+            <label for="regEntityType">Bạn là <span class="req">*</span></label>
+            <select id="regEntityType" name="entityType" required>
+              <option value="">Chọn loại hình đơn vị</option>
+              <option value="Nhà thuốc">Nhà thuốc</option>
+              <option value="Quầy thuốc">Quầy thuốc</option>
+              <option value="Phòng khám">Phòng khám</option>
+              <option value="Công ty dược">Công ty dược</option>
+              <option value="Bệnh viện / Cơ sở y tế">Bệnh viện / Cơ sở y tế</option>
+              <option value="Cửa hàng TPCN / Dược mỹ phẩm">Cửa hàng TPCN / Dược mỹ phẩm</option>
+            </select>
+          </div>
+          <div class="b2b-field">
+            <label for="regTaxCode">Mã số thuế / Căn cước công dân <span class="req">*</span></label>
+            <input id="regTaxCode" name="taxCode" type="text" required maxlength="15" placeholder="VD: 0402298788 hoặc 12 số CCCD">
+          </div>
+          <div class="b2b-field">
+            <label for="regBizName">Tên nhà thuốc / phòng khám / công ty <span class="req">*</span></label>
+            <input id="regBizName" name="businessName" type="text" required minlength="2" maxlength="150" placeholder="VD: Nhà thuốc An Khang">
+          </div>
+          <div class="b2b-field">
+            <label for="regLegalRep">Tên người đại diện pháp luật <span class="req">*</span></label>
+            <input id="regLegalRep" name="legalRep" type="text" required minlength="2" maxlength="100" placeholder="Họ tên người đại diện pháp luật">
+          </div>
+        </div>
+
+        <div class="b2b-subhead">Địa chỉ doanh nghiệp <span class="b2b-badge-green">Đơn vị hành chính sau sáp nhập</span></div>
+        <div class="b2b-grid-2">
+          <div class="b2b-field">
+            <label for="regBizProvince">Tỉnh/Thành phố <span class="req">*</span></label>
+            <select id="regBizProvince" name="bizProvinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
+          </div>
+          <div class="b2b-field">
+            <label for="regBizWard">Phường/Xã <span class="req">*</span></label>
+            <select id="regBizWard" name="bizWardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
+          </div>
+          <div class="b2b-field b2b-span-2">
+            <label for="regBizAddress">Số nhà – Tên đường <span class="req">*</span></label>
+            <input id="regBizAddress" name="bizAddress" type="text" required minlength="5" maxlength="200" placeholder="Số nhà, tên đường, thôn/tổ…">
+          </div>
+        </div>
+
+        <div class="b2b-subhead">Hồ sơ giấy phép doanh nghiệp</div>
+        <div class="license-stack">
+          <div class="license-card">
+            <div class="license-card-title">Giấy chứng nhận đăng ký kinh doanh <span class="req">*</span></div>
+            <div class="doc-dropzone" data-doc-scope="reg" data-doc-slot="businessReg">
+              <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+              <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+              <div class="doc-chip-list" data-doc-list="reg:businessReg"></div>
+            </div>
+            <div class="b2b-grid-3">
+              <div class="b2b-field"><label for="regLicRegNum">Số giấy phép <span class="req">*</span></label><input id="regLicRegNum" name="licRegNumber" type="text" required maxlength="60" placeholder="VD: 32B8019905"></div>
+              <div class="b2b-field"><label for="regLicRegDate">Ngày cấp</label><input id="regLicRegDate" name="licRegDate" type="date"></div>
+              <div class="b2b-field"><label for="regLicRegPlace">Nơi cấp</label><input id="regLicRegPlace" name="licRegPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+            </div>
+          </div>
+
+          <div class="license-card">
+            <div class="license-card-title">Giấy chứng nhận đủ điều kiện kinh doanh dược</div>
+            <div class="doc-dropzone" data-doc-scope="reg" data-doc-slot="pharmaEligibility">
+              <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+              <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+              <div class="doc-chip-list" data-doc-list="reg:pharmaEligibility"></div>
+            </div>
+            <div class="b2b-grid-3">
+              <div class="b2b-field"><label for="regLicEligNum">Số giấy phép</label><input id="regLicEligNum" name="licEligNumber" type="text" maxlength="60" placeholder="VD: 0371/ĐKKDD-DNA"></div>
+              <div class="b2b-field"><label for="regLicEligDate">Ngày cấp</label><input id="regLicEligDate" name="licEligDate" type="date"></div>
+              <div class="b2b-field"><label for="regLicEligPlace">Nơi cấp</label><input id="regLicEligPlace" name="licEligPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+            </div>
+          </div>
+
+          <div class="license-card">
+            <div class="license-card-title">Giấy chứng nhận GPP / GDP</div>
+            <div class="doc-dropzone" data-doc-scope="reg" data-doc-slot="gpp">
+              <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+              <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+              <div class="doc-chip-list" data-doc-list="reg:gpp"></div>
+            </div>
+            <div class="b2b-grid-3">
+              <div class="b2b-field"><label for="regLicGppNum">Số giấy phép</label><input id="regLicGppNum" name="licGppNumber" type="text" maxlength="60" placeholder="Nhập số giấy chứng nhận GPP/GDP"></div>
+              <div class="b2b-field"><label for="regLicGppDate">Ngày cấp</label><input id="regLicGppDate" name="licGppDate" type="date"></div>
+              <div class="b2b-field"><label for="regLicGppPlace">Nơi cấp</label><input id="regLicGppPlace" name="licGppPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+            </div>
+          </div>
+
+          <div class="b2b-grid-2">
+            <div class="license-card">
+              <div class="license-card-title">Căn cước công dân <small>(tùy chọn)</small></div>
+              <div class="doc-dropzone" data-doc-scope="reg" data-doc-slot="idCard">
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                <div class="doc-drop-prompt"><strong>Kéo thả hoặc chọn ảnh</strong><span>PNG, JPG, WebP — tối đa 3 ảnh</span></div>
+                <div class="doc-chip-list" data-doc-list="reg:idCard"></div>
+              </div>
+            </div>
+            <div class="license-card">
+              <div class="license-card-title">Hình ảnh nhà thuốc / cơ sở <small>(tùy chọn)</small></div>
+              <div class="doc-dropzone" data-doc-scope="reg" data-doc-slot="pharmacyPhotos">
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                <div class="doc-drop-prompt"><strong>Kéo thả hoặc chọn ảnh</strong><span>PNG, JPG, WebP — tối đa 3 ảnh</span></div>
+                <div class="doc-chip-list" data-doc-list="reg:pharmacyPhotos"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+
+      <!-- SECTION 2: THÔNG TIN XUẤT HOÁ ĐƠN -->
+      <fieldset class="b2b-card" id="regSec2">
+        <legend class="b2b-card-title"><span class="b2b-step-num">2</span> Thông tin xuất hoá đơn (VAT)</legend>
+        <label class="check-label b2b-sync-check"><input type="checkbox" id="regSameInvoice" checked> Dùng giống thông tin doanh nghiệp ở Mục 1</label>
+        <div class="b2b-grid-2">
+          <div class="b2b-field">
+            <label for="regInvCompany">Tên công ty / Nhà thuốc / Quầy thuốc <span class="req">*</span></label>
+            <input id="regInvCompany" name="invCompanyName" type="text" required minlength="2" maxlength="180" placeholder="Tên đơn vị trên hoá đơn VAT">
+          </div>
+          <div class="b2b-field">
+            <label for="regInvTax">Mã số thuế <span class="req">*</span></label>
+            <input id="regInvTax" name="invTaxCode" type="text" required maxlength="15" placeholder="VD: 0402298788">
+          </div>
+          <div class="b2b-field">
+            <label for="regInvBuyer">Họ và tên người mua hàng <small>(không bắt buộc)</small></label>
+            <input id="regInvBuyer" name="invBuyerFullName" type="text" maxlength="100" placeholder="Tên người mua trên hoá đơn">
+          </div>
+          <div class="b2b-field">
+            <label for="regInvEmail">Email nhận hoá đơn điện tử <small>(không bắt buộc)</small></label>
+            <input id="regInvEmail" name="invEmail" type="email" maxlength="120" placeholder="VD: ketoan@donvi.vn">
+          </div>
+          <div class="b2b-field b2b-span-2">
+            <label for="regInvAddress">Địa chỉ công ty xuất hoá đơn <span class="req">*</span></label>
+            <textarea id="regInvAddress" name="invCompanyAddress" rows="2" required minlength="5" maxlength="300" placeholder="Địa chỉ đầy đủ xuất hoá đơn VAT"></textarea>
+          </div>
+        </div>
+      </fieldset>
+
+      <!-- SECTION 3: THÔNG TIN TÀI KHOẢN -->
+      <fieldset class="b2b-card" id="regSec3">
+        <legend class="b2b-card-title"><span class="b2b-step-num">3</span> Thông tin tài khoản</legend>
+        <div class="b2b-grid-2">
+          <div class="b2b-field">
+            <label for="registerName">Họ và tên khách hàng <span class="req">*</span></label>
+            <input id="registerName" name="name" autocomplete="name" required minlength="2" maxlength="80" placeholder="Nhập họ và tên">
+          </div>
+          <div class="b2b-field">
+            <label for="registerPhone">Số điện thoại đăng nhập <span class="req">*</span></label>
+            <input id="registerPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" required maxlength="20" placeholder="VD: 0905123456">
+          </div>
+          <div class="b2b-field">
+            <label for="registerEmail">Email <small>(không bắt buộc — đăng nhập nhanh)</small></label>
+            <input id="registerEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="VD: tenban@gmail.com">
+          </div>
+          <div class="b2b-field">
+            <label for="registerBirthDate">Ngày sinh <small>(không bắt buộc)</small></label>
+            <input id="registerBirthDate" name="birthDate" type="date">
+          </div>
+          <div class="b2b-field">
+            <label for="registerPassword">Mật khẩu <span class="req">*</span></label>
+            <input id="registerPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự" aria-describedby="passwordHint">
+            <small id="passwordHint">Ít nhất 8 ký tự, dễ nhớ với bạn.</small>
+          </div>
+          <div class="b2b-field">
+            <label for="registerConfirm">Nhập lại mật khẩu <span class="req">*</span></label>
+            <input id="registerConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Nhập lại mật khẩu">
+          </div>
+        </div>
+        <label class="check-label"><input type="checkbox" data-show-password="registerForm"> Hiện mật khẩu</label>
+      </fieldset>
+
+      <!-- SECTION 4: THÔNG TIN GIAO HÀNG -->
+      <fieldset class="b2b-card" id="regSec4">
+        <legend class="b2b-card-title"><span class="b2b-step-num">4</span> Thông tin giao hàng</legend>
+        <label class="check-label b2b-sync-check"><input type="checkbox" id="regSameShipping" checked> Giao về đúng địa chỉ doanh nghiệp &amp; người liên hệ ở trên</label>
+        <div class="b2b-grid-2">
+          <div class="b2b-field">
+            <label for="regShipName">Tên người nhận hàng <span class="req">*</span></label>
+            <input id="regShipName" name="shipName" type="text" required minlength="2" maxlength="80" placeholder="Họ tên người nhận">
+          </div>
+          <div class="b2b-field">
+            <label for="regShipPhone">Số điện thoại nhận hàng <span class="req">*</span></label>
+            <input id="regShipPhone" name="shipPhone" type="tel" inputmode="tel" required maxlength="20" placeholder="VD: 0905123456">
+          </div>
+          <div class="b2b-field">
+            <label for="registerProvince">Tỉnh/Thành phố <span class="req">*</span></label>
+            <select id="registerProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
+          </div>
+          <div class="b2b-field">
+            <label for="registerWard">Phường/Xã <span class="req">*</span></label>
+            <select id="registerWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
+          </div>
+          <div class="b2b-field b2b-span-2">
+            <label for="registerAddress">Địa chỉ giao hàng cụ thể <span class="req">*</span></label>
+            <input id="registerAddress" name="address" autocomplete="street-address" required minlength="5" maxlength="200" placeholder="Số nhà, tên đường, thôn/tổ…">
+          </div>
+        </div>
+      </fieldset>
+
+      <label class="check-label"><input name="consent" type="checkbox" required> Tôi cam kết thông tin doanh nghiệp và giấy phép cung cấp là chính xác, đồng ý với <a href="terms.html" target="_blank" rel="noopener noreferrer">Điều khoản sử dụng</a> và <a href="privacy.html" target="_blank" rel="noopener noreferrer">Chính sách bảo mật</a> của An Tín Pharma.</label>
       <div class="turnstile-slot" id="registerTurnstile"></div>
-      <button class="btn account-submit" type="submit">Đăng ký tài khoản</button>
+      <button class="btn account-submit" type="submit">Đăng ký tài khoản doanh nghiệp</button>
     </form>
+
     <section id="resetView" hidden>
       <form id="resetRequestForm" class="account-form">
         <p>Nhập số điện thoại hoặc email tài khoản. Mã xác nhận 6 số (hiệu lực 15 phút) sẽ được gửi về Zalo An Tín Pharma để xác minh và cấp lại mật khẩu cho bạn.</p>
@@ -650,31 +857,286 @@
         <button class="account-link" type="button" data-account-view="login">← Quay lại đăng nhập</button>
       </form>
     </section>
+
+    <!-- LOGGED-IN ACCOUNT CENTER (4 THUOCSI-DISTILLED TABS) -->
     <section id="profileView" hidden>
-      <p class="account-welcome" id="accountWelcome"></p>
-      <form id="profileForm" class="account-form">
-        <label for="profileName">Họ và tên</label><input id="profileName" name="name" autocomplete="name" required minlength="2" maxlength="80">
-        <label for="profilePhone">Số điện thoại đăng nhập</label><input id="profilePhone" type="tel" readonly>
-        <label for="profileEmail">Email đăng nhập <small>(không bắt buộc)</small></label><input id="profileEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="Thêm email để đăng nhập thuận tiện">
-        <label for="profileProvince">Tỉnh/Thành phố</label><select id="profileProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
-        <label for="profileWard">Xã/Phường</label><select id="profileWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
-        <label for="profileAddress">Địa chỉ cụ thể</label><input id="profileAddress" name="address" autocomplete="street-address" required minlength="5" maxlength="200">
-        <button class="btn account-submit" type="submit">Lưu thông tin</button>
-      </form>
-      <details class="account-security"><summary>Đổi mật khẩu</summary><form id="passwordForm" class="account-form">
-        <label for="currentPassword">Mật khẩu hiện tại</label><input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">
-        <label for="newPassword">Mật khẩu mới</label><input id="newPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự">
-        <label for="confirmNewPassword">Nhập lại mật khẩu mới</label><input id="confirmNewPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
-        <button class="btn account-submit" type="submit">Đổi mật khẩu</button>
-      </form></details>
-      <button class="btn account-logout" id="logoutAccount" type="button">Đăng xuất</button>
-      <details class="account-security"><summary>Xóa tài khoản</summary><form id="deleteAccountForm" class="account-form">
-        <p>Thông tin tài khoản sẽ bị xóa. Các yêu cầu đã gửi qua Zalo vẫn nằm trong cuộc trò chuyện với An Tín.</p>
-        <label for="deletePassword">Xác nhận mật khẩu</label><input id="deletePassword" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">
-        <label class="check-label"><input type="checkbox" required> Tôi muốn xóa tài khoản này.</label>
-        <button class="btn delete-button" type="submit">Xóa tài khoản của tôi</button>
-      </form></details>
+      <div class="profile-summary-bar">
+        <div class="profile-summary-info">
+          <div class="profile-summary-badges">
+            <span class="b2b-badge-teal" id="accountBizBadge" hidden>Nhà thuốc</span>
+            <span class="b2b-badge-status" id="accountStatusBadge">Chưa bổ sung hồ sơ doanh nghiệp</span>
+          </div>
+          <p class="account-welcome" id="accountWelcome"></p>
+        </div>
+        <button class="btn profile-logout-mini" id="logoutAccount" type="button">Đăng xuất</button>
+      </div>
+
+      <div class="profile-tabs" role="tablist" aria-label="Hồ sơ tài khoản doanh nghiệp">
+        <button type="button" role="tab" data-profile-tab="business" aria-selected="true">1. Thông tin doanh nghiệp</button>
+        <button type="button" role="tab" data-profile-tab="invoice" aria-selected="false">2. Thông tin xuất hoá đơn</button>
+        <button type="button" role="tab" data-profile-tab="account" aria-selected="false">3. Thông tin tài khoản</button>
+        <button type="button" role="tab" data-profile-tab="shipping" aria-selected="false">4. Thông tin giao hàng</button>
+      </div>
+
+      <!-- TAB 1: THÔNG TIN DOANH NGHIỆP -->
+      <div id="profileTabBusiness" class="profile-tab-panel">
+        <form id="businessForm" class="account-form">
+          <div class="b2b-card">
+            <div class="b2b-card-title">Hồ sơ doanh nghiệp</div>
+            <div class="license-stack">
+              <div class="license-card">
+                <div class="license-card-title">Giấy chứng nhận đăng ký kinh doanh <span class="req">*</span></div>
+                <div class="doc-dropzone" data-doc-scope="prof" data-doc-slot="businessReg">
+                  <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+                  <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+                  <div class="doc-chip-list" data-doc-list="prof:businessReg"></div>
+                </div>
+                <div class="b2b-grid-3">
+                  <div class="b2b-field"><label for="profLicRegNum">Số giấy phép <span class="req">*</span></label><input id="profLicRegNum" name="licRegNumber" type="text" required maxlength="60" placeholder="VD: 32B8019905"></div>
+                  <div class="b2b-field"><label for="profLicRegDate">Ngày cấp</label><input id="profLicRegDate" name="licRegDate" type="date"></div>
+                  <div class="b2b-field"><label for="profLicRegPlace">Nơi cấp</label><input id="profLicRegPlace" name="licRegPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+                </div>
+              </div>
+
+              <div class="license-card">
+                <div class="license-card-title">Giấy chứng nhận đủ điều kiện kinh doanh dược</div>
+                <div class="doc-dropzone" data-doc-scope="prof" data-doc-slot="pharmaEligibility">
+                  <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+                  <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+                  <div class="doc-chip-list" data-doc-list="prof:pharmaEligibility"></div>
+                </div>
+                <div class="b2b-grid-3">
+                  <div class="b2b-field"><label for="profLicEligNum">Số giấy phép</label><input id="profLicEligNum" name="licEligNumber" type="text" maxlength="60" placeholder="VD: 0371/ĐKKDD-DNA"></div>
+                  <div class="b2b-field"><label for="profLicEligDate">Ngày cấp</label><input id="profLicEligDate" name="licEligDate" type="date"></div>
+                  <div class="b2b-field"><label for="profLicEligPlace">Nơi cấp</label><input id="profLicEligPlace" name="licEligPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+                </div>
+              </div>
+
+              <div class="license-card">
+                <div class="license-card-title">Giấy chứng nhận GPP / GDP</div>
+                <div class="doc-dropzone" data-doc-scope="prof" data-doc-slot="gpp">
+                  <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" multiple hidden>
+                  <div class="doc-drop-prompt"><strong>Chọn hoặc kéo thả giấy phép vào đây</strong><span>Định dạng PDF, PNG, JPG, WebP — tối đa 3 tệp</span></div>
+                  <div class="doc-chip-list" data-doc-list="prof:gpp"></div>
+                </div>
+                <div class="b2b-grid-3">
+                  <div class="b2b-field"><label for="profLicGppNum">Số giấy phép</label><input id="profLicGppNum" name="licGppNumber" type="text" maxlength="60" placeholder="Số giấy chứng nhận GPP/GDP"></div>
+                  <div class="b2b-field"><label for="profLicGppDate">Ngày cấp</label><input id="profLicGppDate" name="licGppDate" type="date"></div>
+                  <div class="b2b-field"><label for="profLicGppPlace">Nơi cấp</label><input id="profLicGppPlace" name="licGppPlace" type="text" list="issuePlaceDatalist" maxlength="100" placeholder="Chọn Tỉnh/Thành phố"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="b2b-card">
+            <div class="b2b-card-title">Thông tin doanh nghiệp</div>
+            <div class="b2b-grid-2">
+              <div class="b2b-field">
+                <label for="profEntityType">Bạn là <span class="req">*</span></label>
+                <select id="profEntityType" name="entityType" required>
+                  <option value="">Chọn loại hình đơn vị</option>
+                  <option value="Nhà thuốc">Nhà thuốc</option>
+                  <option value="Quầy thuốc">Quầy thuốc</option>
+                  <option value="Phòng khám">Phòng khám</option>
+                  <option value="Công ty dược">Công ty dược</option>
+                  <option value="Bệnh viện / Cơ sở y tế">Bệnh viện / Cơ sở y tế</option>
+                  <option value="Cửa hàng TPCN / Dược mỹ phẩm">Cửa hàng TPCN / Dược mỹ phẩm</option>
+                </select>
+              </div>
+              <div class="b2b-field">
+                <label for="profTaxCode">Mã số thuế / Căn cước công dân <span class="req">*</span></label>
+                <input id="profTaxCode" name="taxCode" type="text" required maxlength="15" placeholder="VD: 0402298788">
+              </div>
+              <div class="b2b-field">
+                <label for="profBizName">Tên nhà thuốc / phòng khám / công ty <span class="req">*</span></label>
+                <input id="profBizName" name="businessName" type="text" required minlength="2" maxlength="150">
+              </div>
+              <div class="b2b-field">
+                <label for="profLegalRep">Tên người đại diện pháp luật <span class="req">*</span></label>
+                <input id="profLegalRep" name="legalRep" type="text" required minlength="2" maxlength="100">
+              </div>
+            </div>
+
+            <div class="b2b-grid-2" style="margin-top:12px">
+              <div class="license-card">
+                <div class="license-card-title">Căn cước công dân</div>
+                <div class="doc-dropzone" data-doc-scope="prof" data-doc-slot="idCard">
+                  <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                  <div class="doc-drop-prompt"><strong>Kéo thả file vào đây</strong><span>File PNG, JPEG, JPG, WebP — tối đa 3 files</span></div>
+                  <div class="doc-chip-list" data-doc-list="prof:idCard"></div>
+                </div>
+              </div>
+              <div class="license-card">
+                <div class="license-card-title">Hình ảnh nhà thuốc / cơ sở</div>
+                <div class="doc-dropzone" data-doc-scope="prof" data-doc-slot="pharmacyPhotos">
+                  <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                  <div class="doc-drop-prompt"><strong>Kéo thả file vào đây</strong><span>File PNG, JPEG, JPG, WebP — tối đa 3 files</span></div>
+                  <div class="doc-chip-list" data-doc-list="prof:pharmacyPhotos"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="b2b-subhead">
+              <span>Địa chỉ doanh nghiệp sau sáp nhập</span>
+              <span class="b2b-badge-green" id="profBizAddrBadge" hidden>✓ Đã xác nhận</span>
+            </div>
+            <div class="b2b-grid-2">
+              <div class="b2b-field">
+                <label for="profBizProvince">Tỉnh/Thành phố <span class="req">*</span></label>
+                <select id="profBizProvince" name="bizProvinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
+              </div>
+              <div class="b2b-field">
+                <label for="profBizWard">Phường/Xã <span class="req">*</span></label>
+                <select id="profBizWard" name="bizWardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
+              </div>
+              <div class="b2b-field b2b-span-2">
+                <label for="profBizAddress">Số nhà – Tên đường <span class="req">*</span></label>
+                <input id="profBizAddress" name="bizAddress" type="text" required minlength="5" maxlength="200">
+              </div>
+            </div>
+          </div>
+
+          <p class="b2b-support-note">Cần hỗ trợ xác minh giấy phép hoặc thay đổi hồ sơ doanh nghiệp? Liên hệ trực tiếp <a class="zalo-support-link" href="https://zalo.me/4421242006656427924" target="_blank" rel="noopener noreferrer">Zalo OA An Tín Pharma</a>.</p>
+          <button class="btn account-submit" type="submit">Cập nhật thông tin doanh nghiệp</button>
+        </form>
+      </div>
+
+      <!-- TAB 2: THÔNG TIN XUẤT HOÁ ĐƠN -->
+      <div id="profileTabInvoice" class="profile-tab-panel" hidden>
+        <div class="b2b-card" id="invoiceSummaryCard">
+          <div class="b2b-card-head-row">
+            <div class="b2b-card-title" style="margin:0">Thông tin xuất hoá đơn VAT</div>
+            <button type="button" class="btn-mini-outline" id="editInvoiceBtn">✏️ Sửa</button>
+          </div>
+          <div class="invoice-summary-rows" id="invoiceSummaryRows"></div>
+        </div>
+
+        <form id="invoiceForm" class="account-form b2b-card" hidden>
+          <div class="b2b-card-head-row">
+            <div class="b2b-card-title" style="margin:0">Chỉnh sửa thông tin xuất hoá đơn</div>
+            <button type="button" class="btn-mini-outline" id="copyBizToInvoiceBtn">Lấy từ Thông tin doanh nghiệp</button>
+          </div>
+          <div class="b2b-grid-2">
+            <div class="b2b-field">
+              <label for="profInvBuyer">Họ và tên người mua hàng <small>(không bắt buộc)</small></label>
+              <input id="profInvBuyer" name="buyerFullName" type="text" maxlength="100" placeholder="Tên người mua trên hoá đơn">
+            </div>
+            <div class="b2b-field">
+              <label for="profInvTax">Mã số thuế <span class="req">*</span></label>
+              <input id="profInvTax" name="taxCode" type="text" required maxlength="15" placeholder="VD: 0402298788">
+            </div>
+            <div class="b2b-field">
+              <label for="profInvCompany">Tên công ty / Nhà thuốc / Quầy thuốc <span class="req">*</span></label>
+              <input id="profInvCompany" name="companyName" type="text" required minlength="2" maxlength="180">
+            </div>
+            <div class="b2b-field">
+              <label for="profInvEmail">Email nhận hoá đơn điện tử <small>(không bắt buộc)</small></label>
+              <input id="profInvEmail" name="email" type="email" maxlength="120" placeholder="VD: ketoan@donvi.vn">
+            </div>
+            <div class="b2b-field b2b-span-2">
+              <label for="profInvAddress">Địa chỉ công ty <span class="req">*</span></label>
+              <textarea id="profInvAddress" name="companyAddress" rows="3" required minlength="5" maxlength="300"></textarea>
+            </div>
+          </div>
+          <div class="b2b-action-row">
+            <button class="btn account-submit" type="submit">Lưu thông tin xuất hoá đơn</button>
+            <button class="btn-mini-ghost" id="cancelInvoiceEditBtn" type="button">Hủy</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- TAB 3: THÔNG TIN TÀI KHOẢN -->
+      <div id="profileTabAccount" class="profile-tab-panel" hidden>
+        <form id="profileForm" class="account-form b2b-card">
+          <div class="b2b-card-title">Thông tin tài khoản</div>
+          <div class="b2b-grid-2">
+            <div class="b2b-field">
+              <label for="profileName">Họ và tên khách hàng <span class="req">*</span></label>
+              <input id="profileName" name="name" autocomplete="name" required minlength="2" maxlength="80">
+            </div>
+            <div class="b2b-field">
+              <label for="profilePhone">Số điện thoại đăng nhập <span class="req">*</span></label>
+              <input id="profilePhone" type="tel" readonly>
+            </div>
+            <div class="b2b-field b2b-span-2">
+              <div class="b2b-alert-amber">Vui lòng liên hệ <a class="zalo-support-link" href="https://zalo.me/4421242006656427924" target="_blank" rel="noopener noreferrer">Zalo OA An Tín Pharma</a> để được hỗ trợ thay đổi số điện thoại đăng nhập.</div>
+            </div>
+            <div class="b2b-field">
+              <label for="profileEmail">Email <small>(không bắt buộc)</small></label>
+              <input id="profileEmail" name="email" type="email" autocomplete="email" maxlength="120" placeholder="Thêm email để đăng nhập thuận tiện">
+            </div>
+            <div class="b2b-field">
+              <label for="profileBirthDate">Ngày sinh <small>(không bắt buộc)</small></label>
+              <input id="profileBirthDate" name="birthDate" type="date">
+            </div>
+          </div>
+          <button class="btn account-submit" type="submit">Cập nhật thông tin tài khoản</button>
+        </form>
+
+        <details class="account-security"><summary>Đổi mật khẩu</summary><form id="passwordForm" class="account-form">
+          <label for="currentPassword">Mật khẩu cũ</label><input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">
+          <label for="newPassword">Mật khẩu mới</label><input id="newPassword" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Ít nhất 8 ký tự">
+          <label for="confirmNewPassword">Nhập lại mật khẩu mới</label><input id="confirmNewPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+          <label class="check-label"><input type="checkbox" data-show-password="passwordForm"> Hiện mật khẩu</label>
+          <button class="btn account-submit" type="submit">Cập nhật mật khẩu</button>
+        </form></details>
+
+        <details class="account-security"><summary>Xóa tài khoản</summary><form id="deleteAccountForm" class="account-form">
+          <p>Toàn bộ thông tin tài khoản và tệp hồ sơ doanh nghiệp sẽ bị xóa vĩnh viễn. Các yêu cầu đã gửi qua Zalo vẫn nằm trong cuộc trò chuyện với An Tín.</p>
+          <label for="deletePassword">Xác nhận mật khẩu</label><input id="deletePassword" name="currentPassword" type="password" autocomplete="current-password" required maxlength="128">
+          <label class="check-label"><input type="checkbox" required> Tôi muốn xóa tài khoản này.</label>
+          <button class="btn delete-button" type="submit">Xóa tài khoản của tôi</button>
+        </form></details>
+      </div>
+
+      <!-- TAB 4: THÔNG TIN GIAO HÀNG -->
+      <div id="profileTabShipping" class="profile-tab-panel" hidden>
+        <div class="b2b-card">
+          <div class="b2b-card-head-row">
+            <div>
+              <div class="b2b-card-title" style="margin:0">Sổ địa chỉ giao hàng</div>
+              <small class="b2b-muted">Hỗ trợ lưu nhiều địa chỉ nhận hàng (tối đa 10 địa chỉ) theo đơn vị hành chính sau sáp nhập.</small>
+            </div>
+            <button type="button" class="btn-mini-primary" id="addShippingBtn">+ Thêm địa chỉ</button>
+          </div>
+          <div class="shipping-cards-grid" id="shippingCardsGrid"></div>
+        </div>
+
+        <form id="shippingEditorForm" class="account-form b2b-card" hidden>
+          <input type="hidden" id="shipEditId" value="">
+          <div class="b2b-card-title" id="shipEditorTitle">Thêm địa chỉ giao hàng mới</div>
+          <div class="b2b-grid-2">
+            <div class="b2b-field">
+              <label for="shipEditName">Tên người nhận <span class="req">*</span></label>
+              <input id="shipEditName" name="name" type="text" required minlength="2" maxlength="80" placeholder="Họ tên người nhận hàng">
+            </div>
+            <div class="b2b-field">
+              <label for="shipEditPhone">Số điện thoại <span class="req">*</span></label>
+              <input id="shipEditPhone" name="phone" type="tel" inputmode="tel" required maxlength="20" placeholder="VD: 0905123456">
+            </div>
+            <div class="b2b-field">
+              <label for="shipEditProvince">Tỉnh/Thành phố <span class="req">*</span></label>
+              <select id="shipEditProvince" name="provinceCode" required><option value="">Chọn tỉnh/thành phố</option></select>
+            </div>
+            <div class="b2b-field">
+              <label for="shipEditWard">Phường/Xã <span class="req">*</span></label>
+              <select id="shipEditWard" name="wardCode" required disabled><option value="">Chọn tỉnh/thành phố trước</option></select>
+            </div>
+            <div class="b2b-field b2b-span-2">
+              <label for="shipEditAddress">Địa chỉ cụ thể <span class="req">*</span></label>
+              <input id="shipEditAddress" name="address" type="text" required minlength="5" maxlength="200" placeholder="Số nhà, tên đường, thôn/tổ…">
+            </div>
+          </div>
+          <label class="check-label"><input type="checkbox" id="shipEditDefault"> Đặt làm địa chỉ giao hàng mặc định</label>
+          <div class="b2b-action-row">
+            <button class="btn account-submit" type="submit">Lưu địa chỉ giao hàng</button>
+            <button class="btn-mini-ghost" id="cancelShippingEditBtn" type="button">Hủy</button>
+          </div>
+        </form>
+      </div>
     </section>
+
+    <datalist id="issuePlaceDatalist"></datalist>
     <p id="accountFeedback" class="account-feedback" role="status" aria-live="polite"></p>
   </div>
 </dialog>
@@ -683,8 +1145,8 @@
 <script src="catalogue.js?v=2b075828f180" defer></script>
 <script src="product-groups.js?v=20261220-perf-2" defer></script>
 <script src="product-departments.js?v=20261220-perf-2" defer></script>
-<script src="accounts.js?v=20261220-sec-1" defer></script>
+<script src="accounts.js?v=20261225-b2b-account-1" defer></script>
 <script src="customer-tools.js?v=20261220-sec-1" defer></script>
-<script src="app.js?v=20261220-sec-1" defer></script>
+<script src="app.js?v=20261225-b2b-account-1" defer></script>
 </body>
 </html>

@@ -4,12 +4,14 @@ import {SellerError,handlePublicOverlay,handlePublicMedia,handleSellerAction,get
 export {CustomerAccounts};
 
 const MAX_BODY = 16000;
+const MAX_AUTH_BODY = 48000;
+const MAX_DOC_BODY = 1350000;
 const MAX_PRICE_BODY = 256000;
 const MAX_SELLER_BODY = 600000;
 const MAX_MISA_BODY = 2000000;
 const SELLER_PATHS = new Set(['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders']);
 const SELLER_MUTATION_PATHS = new Set(['/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/banners/save','/seller/sheet-sync/push']);
-const AUTH_PATHS = new Set(['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm']);
+const AUTH_PATHS = new Set(['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm','/auth/doc/upload','/auth/doc/get','/auth/doc/delete']);
 const CUSTOMER_COOKIE_SET_PATHS = new Set(['/auth/register','/auth/login','/auth/password','/auth/reset/confirm']);
 const CUSTOMER_COOKIE_CLEAR_PATHS = new Set(['/auth/logout','/auth/delete']);
 const TURNSTILE_ACTIONS = new Map([['/auth/register','register'],['/auth/reset/request','reset_request'],['/feedback','feedback']]);
@@ -181,6 +183,8 @@ export function validateOrder(body){
   }).sort((a,b)=>a.productId.localeCompare(b.productId));
   const customer={name,phone};
   if(body.customer?.address)customer.address=singleLine(body.customer.address).slice(0,400);
+  if(body.customer?.business)customer.business=singleLine(body.customer.business).slice(0,220);
+  if(body.customer?.invoice)customer.invoice=singleLine(body.customer.invoice).slice(0,320);
   return {requestId:body.requestId,customer,items,...(body.accountId?{accountId:body.accountId}:{})};
 }
 
@@ -273,7 +277,7 @@ export function buildMessages(order,products){
     return `${index+1}. ${singleLine(p.name).slice(0,150)} (Mã ${item.productId})\nSL: ${item.quantity} | Giá: ${price===null?'Liên hệ':money(price)} | Thành tiền: ${price===null?'Liên hệ':money(price*item.quantity)}`;
   });
   if(!Number.isSafeInteger(total)) throw new OrderError('Tạm tính vượt giới hạn. Vui lòng liên hệ trực tiếp.');
-  const heading=`YÊU CẦU ĐẶT HÀNG AN TÍN\nMã: ${order.requestId}\nKhách: ${order.customer.name}\nSĐT: ${order.customer.phone}${order.customer.address?'\nĐịa chỉ: '+order.customer.address:''}${order.accountId?'\nMã khách: '+order.accountId:''}`;
+  const heading=`YÊU CẦU ĐẶT HÀNG AN TÍN\nMã: ${order.requestId}\nKhách: ${order.customer.name}\nSĐT: ${order.customer.phone}${order.customer.business?'\nĐơn vị: '+order.customer.business:''}${order.customer.address?'\nĐịa chỉ: '+order.customer.address:''}${order.customer.invoice?'\nXuất HĐ VAT: '+order.customer.invoice:''}${order.accountId?'\nMã khách: '+order.accountId:''}`;
   const footer=`Số loại: ${order.items.length} | Tổng SL: ${quantity}\nTạm tính: ${unknown===order.items.length?'Liên hệ':money(total)}${unknown?`\nChưa gồm ${unknown} sản phẩm cần báo giá.`:''}\nVui lòng liên hệ khách để xác nhận giá và tình trạng hàng.`;
   const chunks=[];
   let text=heading;
@@ -417,7 +421,7 @@ export default {
         if(!env.ZALO_SETUP_KEY || !await sameSecret(`Bearer ${env.ZALO_SETUP_KEY}`,authHeader)) throw new OrderError('Không có quyền truy cập.',403);
       }
       if(!ALLOWED_POST_PATHS.has(path)) throw new OrderError('Không tìm thấy.',404);
-      const bodyLimit=path==='/admin/misa'?MAX_MISA_BODY:path==='/admin/prices'?MAX_PRICE_BODY:isSeller?MAX_SELLER_BODY:MAX_BODY;
+      const bodyLimit=path==='/admin/misa'?MAX_MISA_BODY:path==='/admin/prices'?MAX_PRICE_BODY:path==='/auth/doc/upload'?MAX_DOC_BODY:(path==='/auth/register'||path==='/auth/profile')?MAX_AUTH_BODY:isSeller?MAX_SELLER_BODY:MAX_BODY;
       const body=await boundedJson(request,bodyLimit);
       const rawIp=request.headers.get('CF-Connecting-IP')||'';
       const clientKey=await hash(normalizeClientIp(rawIp));
@@ -507,7 +511,28 @@ export default {
           }
           const {profile}=await auth.json();
           body.accountId=profile.id;
-          body.customer={name:profile.name,phone:profile.phone,address:[profile.address,profile.ward,profile.province].join(', ')};
+          const shipList=Array.isArray(profile.shippingAddresses)?profile.shippingAddresses:[];
+          const requestedShipId=typeof body.shippingAddressId==='string'?body.shippingAddressId.trim():'';
+          const chosenShip=(requestedShipId?shipList.find(a=>a.id===requestedShipId):null)||shipList.find(a=>a.isDefault)||shipList[0]||null;
+          const shipName=chosenShip?.name||profile.name;
+          const shipPhone=chosenShip?.phone||profile.phone;
+          const shipAddr=chosenShip?[chosenShip.address,chosenShip.ward,chosenShip.province].filter(Boolean).join(', '):[profile.address,profile.ward,profile.province].filter(Boolean).join(', ');
+          const biz=profile.business;
+          const businessLine=biz?.businessName
+            ? [biz.entityType,biz.businessName,biz.taxCode?`MST ${biz.taxCode}`:''].filter(Boolean).join(' · ')
+            : '';
+          const inv=profile.invoice;
+          const invoiceLine=inv?.companyName&&inv?.taxCode
+            ? [inv.companyName,`MST ${inv.taxCode}`,inv.companyAddress].filter(Boolean).join(' · ')
+            : '';
+          body.customer={
+            name:shipName,
+            phone:shipPhone,
+            address:shipAddr,
+            ...(businessLine?{business:businessLine}:{}),
+            ...(invoiceLine?{invoice:invoiceLine}:{}),
+          };
+          delete body.shippingAddressId;
         }
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));

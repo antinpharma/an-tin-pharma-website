@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scryptSync,randomUUID} from 'node:crypto';
-import {CustomerAccounts,normalizePhone,normalizeEmail,normalizeIdentifier,validateProfile,passwordRecord,verifyPassword} from './accounts.mjs';
+import {CustomerAccounts,normalizePhone,normalizeEmail,normalizeIdentifier,normalizeTaxCode,validateProfile,validateBusiness,validateInvoice,validateShippingAddresses,passwordRecord,verifyPassword} from './accounts.mjs';
 import worker,{OrderReceiver} from './orders.mjs';
 
 const password=()=>randomUUID()+'Ab';
@@ -185,4 +185,125 @@ test('/auth/reset/request applies uniform 60s cooldown for unknown and known ide
   assert.equal(unknown2.status,429);
   assert.equal(known2.status,429);
   assert.equal(unknown2.error,known2.error);
+});
+
+test('B2B pharma 4-section registration, section updates, private license docs isolation, and order metadata',async()=>{
+  // Tax code & entity validators
+  assert.equal(normalizeTaxCode('0402298788',true),'0402298788');
+  assert.equal(normalizeTaxCode('0402298788-001',true),'0402298788-001');
+  assert.equal(normalizeTaxCode('049099005229',true),'049099005229');
+  assert.throws(()=>normalizeTaxCode('12345',true));
+  assert.throws(()=>validateBusiness({entityType:'Không hợp lệ',businessName:'Nhà thuốc X',legalRep:'A',taxCode:'0402298788',provinceCode:'1',wardCode:'4',address:'12 Phố ABC'},{requireCore:true}));
+  assert.throws(()=>validateInvoice({companyName:'Nhà thuốc X',taxCode:'',companyAddress:'12 Phố ABC'},{requireCore:true}));
+  assert.equal(validateShippingAddresses([{name:'Kho 1',phone:'0905561550',provinceCode:'1',wardCode:'4',address:'12 Phố ABC',isDefault:false}])[0].isDefault,true);
+
+  const state=memoryState(),api=client(new CustomerAccounts(state)),secret=password();
+  const b2bReg=await api('register',registration(secret,{
+    email:'nhathuoc@antin.vn',
+    birthDate:'1990-05-12',
+    business:{
+      entityType:'Nhà thuốc',
+      businessName:'Nhà thuốc Minh Tâm',
+      legalRep:'Nguyễn Minh Tâm',
+      taxCode:'0402298788',
+      provinceCode:'1',
+      wardCode:'4',
+      address:'12 Phố kiểm thử',
+      licenses:{
+        businessReg:{number:'32B8019905',issueDate:'2021-06-30',issuePlace:'Thành phố Đà Nẵng',files:[]},
+        pharmaEligibility:{number:'0371/DKKDD-DNA',issueDate:'2021-07-14',issuePlace:'Thành phố Đà Nẵng',files:[]},
+        gpp:{number:'GPP-2024-01',issueDate:'2024-01-15',issuePlace:'Thành phố Đà Nẵng',files:[]},
+      },
+    },
+    invoice:{
+      buyerFullName:'Nguyễn Minh Tâm',
+      companyName:'Hộ Kinh Doanh Nhà thuốc Minh Tâm',
+      taxCode:'0402298788',
+      companyAddress:'12 Phố kiểm thử, Phường Ba Đình, Thành phố Hà Nội',
+      email:'ketoan@antin.vn',
+    },
+    shippingAddresses:[
+      {id:'ship-main',name:'Quầy nhận hàng 1',phone:'0905561550',provinceCode:'1',wardCode:'4',address:'12 Phố kiểm thử',isDefault:true},
+    ],
+  }));
+  assert.equal(b2bReg.status,201);
+  assert.equal(b2bReg.profile.business.entityType,'Nhà thuốc');
+  assert.equal(b2bReg.profile.business.profileStatus,'complete');
+  assert.equal(b2bReg.profile.invoice.taxCode,'0402298788');
+  assert.equal(b2bReg.profile.birthDate,'1990-05-12');
+  assert.equal(b2bReg.profile.shippingAddresses.length,1);
+
+  // Private document upload verifies magic bytes and rejects fake payloads or PDF in image-only slot
+  const fakePayload=Buffer.from('<html>not an image</html>').toString('base64');
+  assert.equal((await api('doc/upload',{slot:'businessReg',filename:'evil.jpg',dataBase64:fakePayload},b2bReg.token)).status,400);
+  const pdfPayload='data:application/pdf;base64,'+Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n').toString('base64');
+  assert.equal((await api('doc/upload',{slot:'idCard',filename:'cccd.pdf',dataBase64:pdfPayload},b2bReg.token)).status,400);
+  const upPdf=await api('doc/upload',{slot:'businessReg',filename:'gpkd.pdf',dataBase64:pdfPayload},b2bReg.token);
+  assert.equal(upPdf.status,201);
+  assert.equal(upPdf.doc.kind,'PDF');
+
+  const pngBytes=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13,73,72,68,82]);
+  const upImg=await api('doc/upload',{slot:'pharmacyPhotos',filename:'nhathuoc.png',dataBase64:'data:image/png;base64,'+pngBytes.toString('base64')},b2bReg.token);
+  assert.equal(upImg.status,201);
+  assert.equal(upImg.doc.kind,'IMG');
+
+  // Owner can read own document; another user CANNOT read it
+  const ownGet=await api('doc/get',{id:upPdf.doc.id},b2bReg.token);
+  assert.equal(ownGet.status,200);
+  assert.match(ownGet.doc.dataUrl,/^data:application\/pdf;base64,/);
+
+  const otherUser=await api('register',registration(secret,{phone:'0902222222',name:'Khách khác'}));
+  assert.equal((await api('doc/get',{id:upPdf.doc.id},otherUser.token)).status,404);
+
+  // Attach uploaded docs via section:'business' without losing invoice/shipping/birthDate
+  const bizUpd=await api('profile',{
+    section:'business',
+    business:{
+      ...b2bReg.profile.business,
+      licenses:{
+        ...b2bReg.profile.business.licenses,
+        businessReg:{...b2bReg.profile.business.licenses.businessReg,files:[upPdf.doc]},
+      },
+      pharmacyPhotoFiles:[upImg.doc],
+    },
+  },b2bReg.token);
+  assert.equal(bizUpd.status,200);
+  assert.equal(bizUpd.profile.business.licenses.businessReg.files.length,1);
+  assert.equal(bizUpd.profile.invoice.taxCode,'0402298788');
+  assert.equal(bizUpd.profile.birthDate,'1990-05-12');
+
+  // Add second shipping address and set it as default -> top-level address syncs automatically
+  const shipUpd=await api('profile',{
+    section:'shipping',
+    shippingAddresses:[
+      ...bizUpd.profile.shippingAddresses.map(a=>({...a,isDefault:false})),
+      {id:'ship-kho2',name:'Kho chi nhánh 2',phone:'0903333333',provinceCode:'1',wardCode:'4',address:'88 Phố mới',isDefault:true},
+    ],
+  },b2bReg.token);
+  assert.equal(shipUpd.status,200);
+  assert.equal(shipUpd.profile.shippingAddresses.length,2);
+  assert.equal(shipUpd.profile.address,'88 Phố mới');
+
+  // Order endpoint pulls selected shippingAddressId + stored business + VAT invoice automatically
+  let forwarded;
+  const origin='https://antinpharma.vn';
+  const env={
+    ALLOWED_ORIGIN:origin,
+    REQUIRE_ACCOUNT_LOGIN:'true',
+    ACCOUNTS:{idFromName:x=>x,get:()=>new CustomerAccounts(state)},
+    ORDERS:{idFromName:x=>x,get:()=>({fetch:async req=>{forwarded=await req.json();return Response.json({ok:true});}})},
+  };
+  const ordRes=await worker.fetch(new Request('https://worker.test/orders',{
+    method:'POST',
+    headers:{Origin:origin,Authorization:'Bearer '+b2bReg.token},
+    body:JSON.stringify({requestId:'11111111-1111-4111-8111-111111111111',shippingAddressId:'ship-main',items:[]}),
+  }),env);
+  assert.equal(ordRes.status,200);
+  assert.equal(forwarded.customer.name,'Quầy nhận hàng 1');
+  assert.match(forwarded.customer.business,/Nhà thuốc Minh Tâm/);
+  assert.match(forwarded.customer.invoice,/0402298788/);
+
+  // Account deletion wipes all private doc:<userId>:* keys
+  assert.equal((await api('delete',{currentPassword:secret},b2bReg.token)).status,200);
+  assert.equal([...state.data.keys()].some(k=>k.startsWith(`doc:${b2bReg.profile.id}:`)),false);
 });
