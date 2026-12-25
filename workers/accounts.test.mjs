@@ -307,3 +307,84 @@ test('B2B pharma 4-section registration, section updates, private license docs i
   assert.equal((await api('delete',{currentPassword:secret},b2bReg.token)).status,200);
   assert.equal([...state.data.keys()].some(k=>k.startsWith(`doc:${b2bReg.profile.id}:`)),false);
 });
+
+test('Seller Center admin endpoints list customers, set MISA code/review status, and inspect private docs with strict auth',async()=>{
+  const accState=memoryState(),accDo=new CustomerAccounts(accState);
+  const ordData=new Map();let ordAlarm=null,ordQueue=Promise.resolve();
+  const ordState={
+    storage:{
+      get:async k=>structuredClone(ordData.get(k)),
+      put:async(k,v)=>ordData.set(k,structuredClone(v)),
+      delete:async k=>Array.isArray(k)?k.forEach(x=>ordData.delete(x)):ordData.delete(k),
+      getAlarm:async()=>ordAlarm,
+      setAlarm:async v=>{ordAlarm=v;},
+      list:async({prefix,limit=100,startAfter}={})=>new Map([...ordData].filter(([k])=>k.startsWith(prefix)&&(!startAfter||k>startAfter)).sort(([a],[b])=>a.localeCompare(b)).slice(0,limit)),
+    },
+    blockConcurrencyWhile:fn=>{const r=ordQueue.then(fn);ordQueue=r.catch(()=>{});return r;},
+  };
+  const sellerEnv={
+    ALLOWED_ORIGIN:'https://antinpharma.vn',
+    SELLER_ALLOWED_ORIGIN:'https://sellercenter.antinpharma.vn',
+    SELLER_ADMIN_USER:'antinpharma',
+    SELLER_ADMIN_PASSWORD:'AdminPassword123',
+    ACCOUNTS:{idFromName:()=>1,get:()=>accDo},
+    ORDERS:{idFromName:()=>1,get:()=>new OrderReceiver(ordState,sellerEnv)},
+  };
+  const sellerCall=async(path,body={},token='')=>{
+    const res=await worker.fetch(new Request('https://worker.test'+path,{
+      method:'POST',
+      headers:{Origin:'https://sellercenter.antinpharma.vn','Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
+      body:JSON.stringify(body),
+    }),sellerEnv);
+    return {status:res.status,data:await res.json()};
+  };
+
+  // Unauthenticated calls rejected (401); internal customer admin routes blocked publicly (403/404)
+  assert.equal((await sellerCall('/seller/customers',{})).status,401);
+  assert.equal((await sellerCall('/internal/admin/customers/list',{})).status,403);
+  const directInternal=await worker.fetch(new Request('https://worker.test/internal/admin/customers/list',{
+    method:'POST',headers:{Origin:'https://antinpharma.vn','Content-Type':'application/json'},body:'{}',
+  }),sellerEnv);
+  assert.equal(directInternal.status,404);
+
+  // Register a customer with a PDF license
+  const api=client(accDo),secret=password();
+  const reg=await api('register',registration(secret,{
+    business:{entityType:'Nhà thuốc',businessName:'Nhà thuốc An Tâm',legalRep:'Trần An',taxCode:'0402298788',provinceCode:'1',wardCode:'4',address:'12 Phố kiểm thử',licenses:{businessReg:{number:'GPKD-99'}}},
+  }));
+  const pdfPayload='data:application/pdf;base64,'+Buffer.from('%PDF-1.7\n%%EOF\n').toString('base64');
+  const up=await api('doc/upload',{slot:'businessReg',filename:'gpkd.pdf',dataBase64:pdfPayload},reg.token);
+
+  // Admin logs in to Seller Center
+  const login=await sellerCall('/seller/login',{username:'antinpharma',password:'AdminPassword123'});
+  assert.equal(login.status,200);
+  const adminToken=login.data.token;
+
+  // Admin lists customers (never leaks password hash or sessions)
+  const listed=await sellerCall('/seller/customers',{},adminToken);
+  assert.equal(listed.status,200);
+  assert.equal(listed.data.customers.length,1);
+  assert.equal(listed.data.customers[0].profile.business.businessName,'Nhà thuốc An Tâm');
+  assert.equal('password' in listed.data.customers[0],false);
+
+  // Admin approves customer and assigns MISA customer code
+  const reviewed=await sellerCall('/seller/customer/review',{
+    customerId:reg.profile.id,
+    misaCode:'kh_antam_01',
+    reviewStatus:'approved',
+    reviewNote:'Đã đối chiếu GPKD gốc',
+  },adminToken);
+  assert.equal(reviewed.status,200);
+  assert.equal(reviewed.data.customer.admin.misaCode,'KH_ANTAM_01');
+  assert.equal(reviewed.data.customer.admin.reviewStatus,'approved');
+
+  // Customer /auth/me sees approved status without leaking internal reviewNote or misaCode
+  const me=await api('me',{},reg.token);
+  assert.equal(me.profile.reviewStatus,'approved');
+  assert.equal('misaCode' in me.profile,false);
+
+  // Admin securely views uploaded customer license document
+  const docRes=await sellerCall('/seller/customer/doc',{customerId:reg.profile.id,docId:up.doc.id},adminToken);
+  assert.equal(docRes.status,200);
+  assert.match(docRes.data.doc.dataUrl,/^data:application\/pdf;base64,/);
+});

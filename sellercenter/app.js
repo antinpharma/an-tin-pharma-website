@@ -1,7 +1,8 @@
 import {
   stripAccents, parseCsv, parseXlsx, parseJsonTable,
   detectHeaderMapping, normalizeImportRows, exportProductsToCsv,
-} from './spreadsheet.js?v=20261220-perf-2';
+  exportCustomersToMisaXlsx, exportCustomersToCsv, exportOrdersToMisaXlsx, suggestMisaCustomerCode,
+} from './spreadsheet.js?v=20261225-misa-customers-1';
 
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
@@ -65,8 +66,18 @@ const state = {
   importSourceName: '',
   importMapping: null,
   importNormalized: null,
-  // Orders cache
+  // Orders & Customers cache
   orders: null,
+  orderSearch: '',
+  orderFromDate: '',
+  orderToDate: '',
+  selectedOrderIds: new Set(),
+  customers: null,
+  customerMap: new Map(),
+  customerSearch: '',
+  customerEntityFilter: 'all',
+  customerReviewFilter: 'all',
+  activeCustomerId: '',
   // MISA & 2-Warehouse Stock Rule (Kho Đà Nẵng = MISA - BD; Tổng = ĐN + BD < 10 => out_of_stock)
   bdStocks: {},
   bdStocksUpdatedAt: null,
@@ -741,7 +752,8 @@ const BREADCRUMBS = {
   import: ['Trang chủ', 'Sản phẩm', 'Nhập từ Thuocsi / Excel'],
   drafts: ['Trang chủ', 'Sản phẩm', 'Bản nháp'],
   banners: ['Trang chủ', 'Quảng cáo hãng dược'],
-  orders: ['Trang chủ', 'Đơn hàng website'],
+  customers: ['Trang chủ', 'Khách hàng doanh nghiệp'],
+  orders: ['Trang chủ', 'Đơn hàng website & MISA'],
   settings: ['Trang chủ', 'Cài đặt & Đồng bộ'],
 };
 
@@ -769,6 +781,7 @@ function renderCurrentView() {
   else if (state.view === 'products') renderProductList();
   else if (state.view === 'stock-report') renderStockReport();
   else if (state.view === 'banners') renderBannersView();
+  else if (state.view === 'customers') void loadAndRenderCustomers();
   else if (state.view === 'drafts') renderDrafts();
   else if (state.view === 'orders') void loadAndRenderOrders();
   else if (state.view === 'settings') renderSettings();
@@ -2292,27 +2305,346 @@ function renderDrafts() {
 
 // ============================================================
 // VIEW 6: ORDERS
+function downloadBlobFile(bytesOrText, filename, mime) {
+  const blob = new Blob([bytesOrText], {type: mime});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function dateStampFile() {
+  const vn = new Date(Date.now() + 7 * 3600000);
+  return vn.toISOString().slice(0, 10);
+}
+
 // ============================================================
-async function loadAndRenderOrders(force = false) {
-  const box = $('ordersContainer');
-  if (!state.orders || force) {
-    box.innerHTML = '<div class="empty-state">Đang tải danh sách đơn hàng…</div>';
+// VIEW 5D: B2B CUSTOMERS & MISA DIRECTORY
+// ============================================================
+function customerReviewBadge(status) {
+  if (status === 'approved') return '<span class="pill pill-green">✓ Đã duyệt</span>';
+  if (status === 'needs_info') return '<span class="pill pill-amber">⚠ Cần bổ sung</span>';
+  return '<span class="pill pill-slate">Chờ duyệt</span>';
+}
+
+function countCustomerDocs(biz) {
+  if (!biz) return 0;
+  const lic = biz.licenses || {};
+  return (lic.businessReg?.files?.length || 0)
+    + (lic.pharmaEligibility?.files?.length || 0)
+    + (lic.gpp?.files?.length || 0)
+    + (biz.idCardFiles?.length || 0)
+    + (biz.pharmacyPhotoFiles?.length || 0);
+}
+
+function getFilteredCustomers() {
+  const list = Array.isArray(state.customers) ? state.customers : [];
+  const q = stripAccents(state.customerSearch || '');
+  return list.filter(c => {
+    const p = c.profile || {};
+    const biz = p.business || {};
+    const inv = p.invoice || {};
+    const adm = c.admin || {};
+    if (state.customerEntityFilter === '__none') {
+      if (biz.entityType || biz.businessName) return false;
+    } else if (state.customerEntityFilter !== 'all' && biz.entityType !== state.customerEntityFilter) {
+      return false;
+    }
+    if (state.customerReviewFilter === 'no_misa_code') {
+      if (adm.misaCode) return false;
+    } else if (state.customerReviewFilter === 'has_vat') {
+      if (!inv.companyName || !inv.taxCode) return false;
+    } else if (state.customerReviewFilter !== 'all' && (adm.reviewStatus || 'pending') !== state.customerReviewFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = stripAccents([
+        p.name, c.phone, c.email, adm.misaCode, adm.reviewNote,
+        biz.entityType, biz.businessName, biz.legalRep, biz.taxCode,
+        biz.licenses?.businessReg?.number, biz.licenses?.pharmaEligibility?.number, biz.licenses?.gpp?.number,
+        inv.companyName, inv.taxCode, inv.companyAddress, inv.email,
+      ].filter(Boolean).join(' '));
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+async function loadAndRenderCustomers(force = false) {
+  const tbody = $('customersTableBody');
+  if (!state.customers || force) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">Đang tải danh sách khách hàng doanh nghiệp…</td></tr>';
     try {
-      const res = await apiPost('/seller/orders', {limit: 60});
-      state.orders = res.orders || [];
+      const res = await apiPost('/seller/customers', {limit: 500});
+      state.customers = res.customers || [];
+      state.customerMap = new Map(state.customers.map(c => [c.id, c]));
+      const navBadge = $('navCustomersCount');
+      if (navBadge) {
+        navBadge.textContent = state.customers.length;
+        navBadge.hidden = !state.customers.length;
+      }
     } catch (err) {
-      box.innerHTML = `<div class="empty-state"><strong>Không tải được đơn hàng</strong>${esc(err.message)}</div>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:24px;color:#b91c1c"><strong>Không tải được danh sách khách hàng:</strong> ${esc(err.message)}</td></tr>`;
       return;
     }
   }
-  if (!state.orders.length) {
+  renderCustomersView();
+}
+
+function renderCustomersView() {
+  const all = Array.isArray(state.customers) ? state.customers : [];
+  const filtered = getFilteredCustomers();
+  const approved = all.filter(c => c.admin?.reviewStatus === 'approved').length;
+  const pending = all.filter(c => (c.admin?.reviewStatus || 'pending') === 'pending').length;
+  const withMisa = all.filter(c => Boolean(c.admin?.misaCode)).length;
+  const withVat = all.filter(c => Boolean(c.profile?.invoice?.companyName && c.profile?.invoice?.taxCode)).length;
+
+  $('customersKpiGrid').innerHTML = [
+    {label: 'Tổng khách đăng ký', value: all.length, sub: 'Tài khoản trên antinpharma.vn', cls: 'kpi-slate'},
+    {label: 'Đã duyệt hồ sơ', value: approved, sub: `${pending} tài khoản chờ duyệt`, cls: 'kpi-green'},
+    {label: 'Đã gắn Mã KH MISA', value: withMisa, sub: `${all.length - withMisa} chưa gắn mã`, cls: 'kpi-blue'},
+    {label: 'Đủ thông tin xuất HĐ VAT', value: withVat, sub: 'Sẵn sàng xuất MISA AMIS', cls: 'kpi-amber'},
+  ].map(k => `<div class="kpi-card ${k.cls}"><span class="kpi-label">${esc(k.label)}</span><strong class="kpi-value">${k.value.toLocaleString('vi-VN')}</strong><span class="kpi-sub">${esc(k.sub)}</span></div>`).join('');
+
+  const tbody = $('customersTableBody');
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:26px">Không có khách hàng nào khớp bộ lọc hiện tại.</td></tr>';
+  } else {
+    tbody.innerHTML = filtered.map(c => {
+      const p = c.profile || {};
+      const biz = p.business || {};
+      const inv = p.invoice || {};
+      const adm = c.admin || {};
+      const docCount = countCustomerDocs(biz);
+      const misaCode = adm.misaCode || suggestMisaCustomerCode(c);
+      const misaTag = adm.misaCode
+        ? `<span class="pill pill-green">${esc(adm.misaCode)}</span>`
+        : `<span class="pill pill-slate" title="Mã gợi ý tự động nếu chưa gắn mã chính thức">${esc(misaCode)} (gợi ý)</span>`;
+      return `<tr>
+        <td>
+          <strong>${esc(biz.businessName || p.name || '—')}</strong>
+          <div class="muted-sm">${biz.entityType ? `<span class="pill pill-blue">${esc(biz.entityType)}</span> ` : ''}${esc(p.name || '')} · <strong>${esc(c.phone || '')}</strong></div>
+          ${c.email ? `<div class="muted-sm">${esc(c.email)}</div>` : ''}
+        </td>
+        <td>
+          <div>${misaTag}</div>
+          <div class="muted-sm" style="margin-top:4px">MST/CCCD: <strong>${esc(inv.taxCode || biz.taxCode || '—')}</strong></div>
+          ${biz.licenses?.businessReg?.number ? `<div class="muted-sm">GPKD: ${esc(biz.licenses.businessReg.number)}</div>` : ''}
+        </td>
+        <td>
+          ${inv.companyName ? `<strong>${esc(inv.companyName)}</strong><div class="muted-sm">${esc(inv.companyAddress || '')}</div>${inv.email ? `<div class="muted-sm">Email HĐ: ${esc(inv.email)}</div>` : ''}` : '<span class="muted-sm">Chưa nhập thông tin xuất hoá đơn</span>'}
+        </td>
+        <td>
+          <div>${customerReviewBadge(adm.reviewStatus)}</div>
+          <div class="muted-sm" style="margin-top:4px">📎 ${docCount} tệp giấy phép</div>
+          <div class="muted-sm">${c.createdAt ? formatDateTime(c.createdAt) : ''}</div>
+        </td>
+        <td class="col-actions">
+          <button type="button" class="btn btn-outline btn-sm" data-open-customer="${esc(c.id)}">Xem &amp; Duyệt</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+  $('customersSummary').textContent = `Đang hiển thị ${filtered.length} / ${all.length} khách hàng doanh nghiệp.`;
+}
+
+function renderDocButtonsHtml(customerId, files = []) {
+  if (!Array.isArray(files) || !files.length) return '<span class="muted-sm">Chưa tải tệp</span>';
+  return `<div class="cust-doc-chips">${files.map(f => `
+    <button type="button" class="cust-doc-btn" data-admin-doc="${esc(customerId)}:${esc(f.id)}" title="${esc(f.name || '')}">
+      <span class="cust-doc-tag ${f.kind === 'PDF' ? 'is-pdf' : ''}">${f.kind === 'PDF' ? 'PDF' : 'IMG'}</span>
+      <span>${esc(String(f.name || 'ho-so').slice(0, 26))}</span>
+    </button>`).join('')}</div>`;
+}
+
+function openCustomerDetailModal(customerId) {
+  const c = state.customerMap.get(customerId);
+  if (!c) return;
+  state.activeCustomerId = c.id;
+  const p = c.profile || {};
+  const biz = p.business || {};
+  const inv = p.invoice || {};
+  const lic = biz.licenses || {};
+  const adm = c.admin || {};
+  const ships = Array.isArray(p.shippingAddresses) ? p.shippingAddresses : [];
+
+  $('custModalTitle').textContent = biz.businessName || p.name || 'Hồ sơ khách hàng';
+  $('custModalSub').textContent = `${biz.entityType ? biz.entityType + ' · ' : ''}${c.phone}${c.email ? ' · ' + c.email : ''}${c.createdAt ? ' · ĐK: ' + formatDateTime(c.createdAt) : ''}`;
+
+  const bizAddr = biz.address ? [biz.address, biz.ward, biz.province].filter(Boolean).join(', ') : '—';
+  $('custModalContent').innerHTML = `
+    <div class="cust-section-box span-2">
+      <div class="cust-section-head">
+        <h4>1. Thông tin doanh nghiệp &amp; Giấy phép</h4>
+        ${customerReviewBadge(adm.reviewStatus)}
+      </div>
+      <div class="cust-kv">
+        <div><span>Loại hình:</span><strong>${esc(biz.entityType || '—')}</strong></div>
+        <div><span>Tên đơn vị:</span><strong>${esc(biz.businessName || '—')}</strong></div>
+        <div><span>Đại diện pháp luật:</span><strong>${esc(biz.legalRep || '—')}</strong></div>
+        <div><span>MST / CCCD:</span><strong>${esc(biz.taxCode || '—')}</strong></div>
+        <div><span>Địa chỉ DN:</span><strong>${esc(bizAddr)}</strong></div>
+      </div>
+      <div class="cust-license-grid">
+        <div class="cust-license-card">
+          <strong>Giấy CN ĐKKD</strong>
+          <div>Số: <b>${esc(lic.businessReg?.number || '—')}</b></div>
+          <div>Ngày cấp: ${esc(lic.businessReg?.issueDate || '—')} · ${esc(lic.businessReg?.issuePlace || '—')}</div>
+          ${renderDocButtonsHtml(c.id, lic.businessReg?.files)}
+        </div>
+        <div class="cust-license-card">
+          <strong>Đủ ĐK kinh doanh dược</strong>
+          <div>Số: <b>${esc(lic.pharmaEligibility?.number || '—')}</b></div>
+          <div>Ngày cấp: ${esc(lic.pharmaEligibility?.issueDate || '—')} · ${esc(lic.pharmaEligibility?.issuePlace || '—')}</div>
+          ${renderDocButtonsHtml(c.id, lic.pharmaEligibility?.files)}
+        </div>
+        <div class="cust-license-card">
+          <strong>Giấy CN GPP / GDP</strong>
+          <div>Số: <b>${esc(lic.gpp?.number || '—')}</b></div>
+          <div>Ngày cấp: ${esc(lic.gpp?.issueDate || '—')} · ${esc(lic.gpp?.issuePlace || '—')}</div>
+          ${renderDocButtonsHtml(c.id, lic.gpp?.files)}
+        </div>
+      </div>
+      <div class="form-grid-2" style="margin-top:10px">
+        <div class="cust-license-card"><strong>Ảnh Căn cước công dân</strong>${renderDocButtonsHtml(c.id, biz.idCardFiles)}</div>
+        <div class="cust-license-card"><strong>Hình ảnh nhà thuốc / cơ sở</strong>${renderDocButtonsHtml(c.id, biz.pharmacyPhotoFiles)}</div>
+      </div>
+    </div>
+
+    <div class="cust-section-box">
+      <div class="cust-section-head">
+        <h4>2. Thông tin xuất hoá đơn VAT</h4>
+        ${inv.companyName ? `<button type="button" class="btn btn-outline btn-sm" data-copy-invoice="${esc(c.id)}">📋 Sao chép xuất HĐ</button>` : ''}
+      </div>
+      ${inv.companyName ? `<div class="cust-kv">
+        <div><span>Tên đơn vị:</span><strong>${esc(inv.companyName)}</strong></div>
+        <div><span>Mã số thuế:</span><strong>${esc(inv.taxCode || '—')}</strong></div>
+        <div><span>Người mua hàng:</span><strong>${esc(inv.buyerFullName || '—')}</strong></div>
+        <div><span>Địa chỉ xuất HĐ:</span><strong>${esc(inv.companyAddress || '—')}</strong></div>
+        <div><span>Email nhận HĐ:</span><strong>${esc(inv.email || c.email || '—')}</strong></div>
+      </div>` : '<p class="muted-sm">Khách chưa cập nhật thông tin xuất hoá đơn riêng.</p>'}
+    </div>
+
+    <div class="cust-section-box">
+      <div class="cust-section-head"><h4>3. Tài khoản &amp; 4. Địa chỉ giao hàng (${ships.length})</h4></div>
+      <div class="cust-kv">
+        <div><span>Chủ tài khoản:</span><strong>${esc(p.name || '—')}</strong></div>
+        <div><span>SĐT / Email:</span><strong>${esc(c.phone || '—')}${c.email ? ' · ' + esc(c.email) : ''}</strong></div>
+        ${p.birthDate ? `<div><span>Ngày sinh:</span><strong>${esc(p.birthDate)}</strong></div>` : ''}
+      </div>
+      <div style="margin-top:8px;display:grid;gap:6px">
+        ${ships.map(a => `<div class="cust-license-card">
+          <div><strong>${esc(a.name)}</strong> · ${esc(a.phone)} ${a.isDefault ? '<span class="pill pill-green">Mặc định</span>' : ''}</div>
+          <div>${esc([a.address, a.ward, a.province].filter(Boolean).join(', '))}</div>
+        </div>`).join('') || '<span class="muted-sm">Chưa có địa chỉ giao hàng.</span>'}
+      </div>
+    </div>`;
+
+  $('custReviewId').value = c.id;
+  $('custMisaCode').value = adm.misaCode || '';
+  $('custReviewStatus').value = adm.reviewStatus || 'pending';
+  $('custReviewNote').value = adm.reviewNote || '';
+  $('customerDetailModal').showModal();
+}
+
+// ============================================================
+// VIEW 6: ORDERS & MISA AMIS INVOICE EXPORT
+// ============================================================
+function getFilteredOrders() {
+  const list = Array.isArray(state.orders) ? state.orders : [];
+  const q = stripAccents(state.orderSearch || '');
+  return list.filter(order => {
+    const vnDate = order.createdAt ? new Date(new Date(order.createdAt).getTime() + 7 * 3600000).toISOString().slice(0, 10) : '';
+    if (state.orderFromDate && vnDate && vnDate < state.orderFromDate) return false;
+    if (state.orderToDate && vnDate && vnDate > state.orderToDate) return false;
+    if (q) {
+      const acc = order.account || (order.accountId ? state.customerMap.get(order.accountId) : null);
+      const hay = stripAccents([
+        order.requestId, order.accountId, order.customer?.name, order.customer?.phone,
+        order.customer?.business, order.customer?.invoice, order.customer?.address,
+        acc?.admin?.misaCode, acc?.profile?.business?.businessName, acc?.profile?.invoice?.companyName,
+        acc?.profile?.invoice?.taxCode, acc?.profile?.business?.taxCode,
+        ...(order.items || []).map(i => `${i.productId} ${i.name}`),
+      ].filter(Boolean).join(' '));
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function getSelectedOrFilteredOrders() {
+  const filtered = getFilteredOrders();
+  const picked = filtered.filter(o => state.selectedOrderIds.has(o.requestId));
+  return picked.length ? picked : filtered;
+}
+
+function exportOrdersListToMisa(ordersToExport) {
+  if (!ordersToExport.length) {
+    toast('Không có đơn hàng nào để xuất Excel MISA.', 'err');
+    return;
+  }
+  const vatMode = $('misaVatMode')?.value || 'auto';
+  const warehouseCode = $('misaWarehouseCode')?.value || 'KHO_DN';
+  const paymentMethod = $('misaPaymentMethod')?.value || 'Chưa thu tiền';
+  const prodMap = new Map();
+  for (const p of state.products) {
+    const misaItem = state.misaMap?.get?.(p.productId);
+    prodMap.set(String(p.productId), {
+      ...p,
+      misaCode: misaItem?.code || '',
+      misaUnit: misaItem?.unit || '',
+    });
+  }
+  const bytes = exportOrdersToMisaXlsx(ordersToExport, {
+    customersById: state.customerMap,
+    productsById: prodMap,
+    vatMode,
+    warehouseCode,
+    paymentMethod,
+  });
+  const suffix = ordersToExport.length === 1
+    ? String(ordersToExport[0].requestId || '').slice(0, 8).toUpperCase()
+    : `${ordersToExport.length}-don`;
+  downloadBlobFile(
+    bytes,
+    `MISA-AMIS-ChungTuBanHang-${dateStampFile()}-${suffix}.xlsx`,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  toast(`Đã xuất file Excel MISA AMIS cho ${ordersToExport.length} đơn hàng!`);
+}
+
+function renderOrdersList() {
+  const box = $('ordersContainer');
+  const all = Array.isArray(state.orders) ? state.orders : [];
+  const filtered = getFilteredOrders();
+  const selectedInFiltered = filtered.filter(o => state.selectedOrderIds.has(o.requestId)).length;
+  if ($('ordersFilteredCount')) $('ordersFilteredCount').textContent = String(filtered.length);
+  if ($('ordersSelectedCount')) $('ordersSelectedCount').textContent = String(selectedInFiltered);
+  if ($('selectAllOrdersMisa')) {
+    $('selectAllOrdersMisa').checked = filtered.length > 0 && selectedInFiltered === filtered.length;
+  }
+  if (!all.length) {
     box.innerHTML = '<div class="empty-state"><strong>Chưa có đơn hàng nào được ghi nhận</strong>Các yêu cầu đặt hàng khách gửi qua website sẽ tự động xuất hiện tại đây.</div>';
     return;
   }
-  box.innerHTML = state.orders.map(order => {
+  if (!filtered.length) {
+    box.innerHTML = '<div class="empty-state"><strong>Không có đơn hàng khớp bộ lọc</strong>Hãy đổi khoảng ngày hoặc từ khóa tìm kiếm.</div>';
+    return;
+  }
+  box.innerHTML = filtered.map(order => {
     const items = Array.isArray(order.items) ? order.items : [];
     const total = items.reduce((sum, it) => sum + (Number.isFinite(it.price) ? it.price * it.quantity : 0), 0);
     const unknown = items.filter(it => !Number.isFinite(it.price)).length;
+    const acc = order.account || (order.accountId ? state.customerMap.get(order.accountId) : null);
+    const p = acc?.profile || {};
+    const biz = p.business || {};
+    const inv = p.invoice || {};
+    const misaCode = acc ? suggestMisaCustomerCode(acc) : '';
+    const checked = state.selectedOrderIds.has(order.requestId);
     const pill = order.status === 'sent'
       ? '<span class="pill pill-green">Đã gửi Zalo</span>'
       : order.status === 'uncertain'
@@ -2320,13 +2652,31 @@ async function loadAndRenderOrders(force = false) {
         : '<span class="pill pill-slate">Đang xử lý</span>';
     return `<div class="order-card">
       <div class="order-card-head">
-        <div>
-          <strong>Đơn #${esc(String(order.requestId || '').slice(0, 8).toUpperCase())}</strong>
-          <span class="muted-sm"> · ${esc(formatDateTime(order.createdAt))} · Mã khách: ${esc(order.accountId || '—')}</span>
-        </div>
+        <label class="order-check-label">
+          <input type="checkbox" data-order-select="${esc(order.requestId)}" ${checked ? 'checked' : ''}>
+          <span>
+            <strong>Đơn #${esc(String(order.requestId || '').slice(0, 8).toUpperCase())}</strong>
+            <span class="muted-sm"> · ${esc(formatDateTime(order.createdAt))}${misaCode ? ` · Mã KH MISA: <b>${esc(misaCode)}</b>` : ''}</span>
+          </span>
+        </label>
         <div class="row-actions">
           <strong>${unknown === items.length ? 'Liên hệ' : total.toLocaleString('vi-VN') + 'đ'}</strong>
           ${pill}
+          <button type="button" class="btn btn-outline btn-sm" data-export-single-order="${esc(order.requestId)}">📊 Xuất Excel MISA</button>
+          ${acc ? `<button type="button" class="btn btn-ghost btn-sm" data-open-customer="${esc(acc.id)}">Hồ sơ KH</button>` : ''}
+        </div>
+      </div>
+      <div class="order-b2b-meta">
+        <div class="meta-box">
+          <strong>Doanh nghiệp &amp; Giao hàng</strong>
+          <div>${esc(order.customer?.business || [biz.entityType, biz.businessName, biz.taxCode ? `MST ${biz.taxCode}` : ''].filter(Boolean).join(' · ') || p.name || '—')}</div>
+          <div>Nhận hàng: ${esc(order.customer?.name || p.name || '—')} · ${esc(order.customer?.phone || acc?.phone || '—')}</div>
+          <div>Địa chỉ: ${esc(order.customer?.address || [p.address, p.ward, p.province].filter(Boolean).join(', ') || '—')}</div>
+        </div>
+        <div class="meta-box">
+          <strong>Thông tin xuất hoá đơn VAT</strong>
+          <div>${esc(order.customer?.invoice || (inv.companyName ? `${inv.companyName} · MST ${inv.taxCode || '—'} · ${inv.companyAddress || ''}` : 'Chưa có thông tin xuất HĐ VAT riêng'))}</div>
+          ${(inv.email || acc?.email) ? `<div>Email nhận HĐ: <b>${esc(inv.email || acc?.email)}</b></div>` : ''}
         </div>
       </div>
       <ul class="order-items-mini">
@@ -2334,6 +2684,24 @@ async function loadAndRenderOrders(force = false) {
       </ul>
     </div>`;
   }).join('');
+}
+
+async function loadAndRenderOrders(force = false) {
+  const box = $('ordersContainer');
+  if (!state.orders || force) {
+    box.innerHTML = '<div class="empty-state">Đang tải danh sách đơn hàng…</div>';
+    try {
+      const res = await apiPost('/seller/orders', {limit: 200});
+      state.orders = res.orders || [];
+      for (const o of state.orders) {
+        if (o.account?.id) state.customerMap.set(o.account.id, o.account);
+      }
+    } catch (err) {
+      box.innerHTML = `<div class="empty-state"><strong>Không tải được đơn hàng</strong>${esc(err.message)}</div>`;
+      return;
+    }
+  }
+  renderOrdersList();
 }
 
 // ============================================================
@@ -3508,8 +3876,170 @@ function bindEvents() {
     }
   });
 
-  // Orders refresh
+  // Customers & MISA AMIS export interactions
+  $('refreshCustomersBtn')?.addEventListener('click', () => void loadAndRenderCustomers(true));
+  $('customerSearchInput')?.addEventListener('input', e => { state.customerSearch = e.target.value; renderCustomersView(); });
+  $('customerEntityFilter')?.addEventListener('change', e => { state.customerEntityFilter = e.target.value; renderCustomersView(); });
+  $('customerReviewFilter')?.addEventListener('change', e => { state.customerReviewFilter = e.target.value; renderCustomersView(); });
+  $('exportCustomersMisaBtn')?.addEventListener('click', () => {
+    const list = getFilteredCustomers();
+    if (!list.length) { toast('Chưa có khách hàng nào để xuất.', 'err'); return; }
+    downloadBlobFile(
+      exportCustomersToMisaXlsx(list),
+      `MISA-AMIS-DanhMucKhachHang-${dateStampFile()}.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    toast(`Đã xuất danh mục ${list.length} khách hàng chuẩn MISA AMIS (.xlsx)!`);
+  });
+  $('exportCustomersCsvBtn')?.addEventListener('click', () => {
+    const list = getFilteredCustomers();
+    if (!list.length) { toast('Chưa có khách hàng nào để xuất.', 'err'); return; }
+    downloadBlobFile(exportCustomersToCsv(list), `KhachHang-AnTin-${dateStampFile()}.csv`, 'text/csv;charset=utf-8');
+    toast(`Đã xuất ${list.length} khách hàng ra file CSV!`);
+  });
+  $('closeCustModalBtn')?.addEventListener('click', () => $('customerDetailModal')?.close());
+  $('suggestCustMisaCodeBtn')?.addEventListener('click', () => {
+    const c = state.customerMap.get($('custReviewId').value);
+    if (!c) return;
+    $('custMisaCode').value = suggestMisaCustomerCode({...c, admin: {...c.admin, misaCode: ''}});
+  });
+  $('exportSingleCustMisaBtn')?.addEventListener('click', () => {
+    const c = state.customerMap.get($('custReviewId').value);
+    if (!c) return;
+    const code = $('custMisaCode').value.trim().toUpperCase();
+    const snap = {...c, admin: {...c.admin, misaCode: code || c.admin?.misaCode || ''}};
+    downloadBlobFile(
+      exportCustomersToMisaXlsx([snap]),
+      `MISA-AMIS-KhachHang-${suggestMisaCustomerCode(snap)}.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    toast('Đã xuất file Excel khách hàng chuẩn MISA AMIS!');
+  });
+  $('custReviewForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('saveCustReviewBtn');
+    btn.disabled = true;
+    try {
+      const res = await apiPost('/seller/customer/review', {
+        customerId: $('custReviewId').value,
+        misaCode: $('custMisaCode').value.trim().toUpperCase(),
+        reviewStatus: $('custReviewStatus').value,
+        reviewNote: $('custReviewNote').value.trim(),
+      });
+      if (res.customer) {
+        state.customerMap.set(res.customer.id, res.customer);
+        if (Array.isArray(state.customers)) {
+          const idx = state.customers.findIndex(x => x.id === res.customer.id);
+          if (idx >= 0) state.customers[idx] = res.customer;
+          else state.customers.unshift(res.customer);
+        }
+        if (Array.isArray(state.orders)) {
+          state.orders.forEach(o => { if (o.accountId === res.customer.id) o.account = res.customer; });
+        }
+      }
+      if (state.view === 'customers') renderCustomersView();
+      if (state.view === 'orders') renderOrdersList();
+      $('customerDetailModal')?.close();
+      toast('Đã lưu trạng thái duyệt & Mã khách hàng MISA!');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Orders & MISA AMIS invoice export interactions
   $('refreshOrdersBtn').addEventListener('click', () => void loadAndRenderOrders(true));
+  $('orderSearchInput')?.addEventListener('input', e => { state.orderSearch = e.target.value; renderOrdersList(); });
+  $('orderFromDate')?.addEventListener('change', e => { state.orderFromDate = e.target.value; renderOrdersList(); });
+  $('orderToDate')?.addEventListener('change', e => { state.orderToDate = e.target.value; renderOrdersList(); });
+  $('selectAllOrdersMisa')?.addEventListener('change', e => {
+    const filtered = getFilteredOrders();
+    if (e.target.checked) filtered.forEach(o => state.selectedOrderIds.add(o.requestId));
+    else filtered.forEach(o => state.selectedOrderIds.delete(o.requestId));
+    renderOrdersList();
+  });
+  $('exportOrdersMisaBtn')?.addEventListener('click', () => exportOrdersListToMisa(getSelectedOrFilteredOrders()));
+  $('exportOrderCustomersMisaBtn')?.addEventListener('click', () => {
+    const ordersToUse = getSelectedOrFilteredOrders();
+    const uniq = new Map();
+    for (const o of ordersToUse) {
+      const acc = o.account || (o.accountId ? state.customerMap.get(o.accountId) : null);
+      if (acc?.id) uniq.set(acc.id, acc);
+    }
+    const list = [...uniq.values()];
+    if (!list.length) { toast('Không tìm thấy hồ sơ khách hàng tương ứng trong các đơn đã chọn.', 'err'); return; }
+    downloadBlobFile(
+      exportCustomersToMisaXlsx(list),
+      `MISA-AMIS-KhachHang-TheoDon-${dateStampFile()}.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    toast(`Đã xuất danh mục ${list.length} khách hàng của các đơn đã chọn chuẩn MISA AMIS!`);
+  });
+  document.addEventListener('change', e => {
+    const cb = e.target.closest('[data-order-select]');
+    if (!cb) return;
+    const id = cb.dataset.orderSelect;
+    if (cb.checked) state.selectedOrderIds.add(id);
+    else state.selectedOrderIds.delete(id);
+    const filtered = getFilteredOrders();
+    const selCount = filtered.filter(o => state.selectedOrderIds.has(o.requestId)).length;
+    if ($('ordersSelectedCount')) $('ordersSelectedCount').textContent = String(selCount);
+    if ($('selectAllOrdersMisa')) $('selectAllOrdersMisa').checked = filtered.length > 0 && selCount === filtered.length;
+  });
+  document.addEventListener('click', async e => {
+    const openCust = e.target.closest('[data-open-customer]');
+    if (openCust) {
+      const id = openCust.dataset.openCustomer;
+      if (!state.customerMap.has(id)) await loadAndRenderCustomers(true);
+      openCustomerDetailModal(id);
+      return;
+    }
+    const expSingle = e.target.closest('[data-export-single-order]');
+    if (expSingle) {
+      const ord = (state.orders || []).find(o => o.requestId === expSingle.dataset.exportSingleOrder);
+      if (ord) exportOrdersListToMisa([ord]);
+      return;
+    }
+    const copyInv = e.target.closest('[data-copy-invoice]');
+    if (copyInv) {
+      const c = state.customerMap.get(copyInv.dataset.copyInvoice);
+      const inv = c?.profile?.invoice;
+      if (!inv?.companyName) return;
+      const txt = [
+        `Tên đơn vị: ${inv.companyName}`,
+        `MST: ${inv.taxCode || ''}`,
+        `Địa chỉ: ${inv.companyAddress || ''}`,
+        inv.buyerFullName ? `Người mua hàng: ${inv.buyerFullName}` : '',
+        (inv.email || c?.email) ? `Email nhận HĐ: ${inv.email || c.email}` : '',
+      ].filter(Boolean).join('\n');
+      try { await navigator.clipboard.writeText(txt); toast('Đã sao chép thông tin xuất hoá đơn VAT!'); }
+      catch { toast('Không sao chép được tự động.', 'err'); }
+      return;
+    }
+    const docBtn = e.target.closest('[data-admin-doc]');
+    if (docBtn) {
+      const [customerId, docId] = docBtn.dataset.adminDoc.split(':');
+      docBtn.disabled = true;
+      try {
+        const res = await apiPost('/seller/customer/doc', {customerId, docId});
+        const dataUrl = res.doc?.dataUrl;
+        if (!dataUrl) throw new Error('Không tải được nội dung tệp.');
+        const w = window.open('', '_blank', 'noopener,noreferrer');
+        if (w) {
+          w.document.title = res.doc.name || 'Hồ sơ khách hàng';
+          w.document.write(res.doc.kind === 'PDF'
+            ? `<iframe src="${dataUrl}" style="width:100%;height:100vh;border:0"></iframe>`
+            : `<img src="${dataUrl}" style="max-width:100%;display:block;margin:auto">`);
+          w.document.close();
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        docBtn.disabled = false;
+      }
+    }
+  });
 
   // Password change
   $('changePasswordForm').addEventListener('submit', async e => {

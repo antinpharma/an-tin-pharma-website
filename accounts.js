@@ -394,9 +394,16 @@
     if(biz?.entityType){bizBadge.hidden=false;bizBadge.textContent=biz.entityType;}
     else bizBadge.hidden=true;
     const statusBadge=$('accountStatusBadge');
-    const complete=biz?.profileStatus==='complete';
-    statusBadge.classList.toggle('is-complete',complete);
-    statusBadge.textContent=complete?'✓ Đã hoàn thiện hồ sơ doanh nghiệp':'Chưa đủ hồ sơ doanh nghiệp';
+    const review=profile.reviewStatus||'';
+    const complete=review==='approved'||biz?.profileStatus==='complete';
+    statusBadge.classList.toggle('is-complete',complete&&review!=='needs_info');
+    statusBadge.textContent=review==='approved'
+      ?'✓ Hồ sơ doanh nghiệp đã được An Tín duyệt'
+      :review==='needs_info'
+        ?'⚠ Cần bổ sung hồ sơ doanh nghiệp'
+        :complete
+          ?'✓ Đã hoàn thiện hồ sơ (chờ An Tín duyệt)'
+          :'Chưa đủ hồ sơ doanh nghiệp';
     const titleName=biz?.businessName?`${biz.businessName} (${profile.name})`:profile.name;
     $('accountWelcome').textContent=`Xin chào ${titleName} · ${profile.phone}`;
   }

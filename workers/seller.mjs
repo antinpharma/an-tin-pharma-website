@@ -1696,13 +1696,50 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
     return json({ok: true, deleted});
   }
 
+  if (path === '/seller/customers' || path === '/seller/customer/review' || path === '/seller/customer/doc') {
+    if (!env?.ACCOUNTS) {
+      throw new SellerError('Dịch vụ dữ liệu khách hàng chưa sẵn sàng.', 503);
+    }
+    const accounts = env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
+    const internalPath = path === '/seller/customers'
+      ? '/internal/admin/customers/list'
+      : path === '/seller/customer/review'
+        ? '/internal/admin/customers/review'
+        : '/internal/admin/customers/doc';
+    const res = await accounts.fetch(new Request('https://internal' + internalPath, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Client-Key': clientKey || 'seller-admin'},
+      body: JSON.stringify(body || {}),
+    }));
+    const data = await res.json().catch(() => ({}));
+    return json(data, res.status);
+  }
+
   if (path === '/seller/orders') {
-    const limit = Math.min(100, Math.max(1, Number.parseInt(body?.limit, 10) || 50));
+    const limit = Math.min(200, Math.max(1, Number.parseInt(body?.limit, 10) || 100));
     const entries = await listPrefix(storage, 'history:');
+    let customerById = new Map();
+    if (env?.ACCOUNTS) {
+      try {
+        const accounts = env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
+        const cRes = await accounts.fetch(new Request('https://internal/internal/admin/customers/list', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Client-Key': clientKey || 'seller-admin'},
+          body: JSON.stringify({limit: 500}),
+        }));
+        if (cRes.ok) {
+          const cData = await cRes.json();
+          if (Array.isArray(cData?.customers)) {
+            customerById = new Map(cData.customers.map(c => [c.id, c]));
+          }
+        }
+      } catch {}
+    }
     const orders = entries
       .map(([key, record]) => {
         const accountId = decodeURIComponent(key.split(':')[1] || '');
-        return {accountId, ...record};
+        const matched = accountId ? customerById.get(accountId) : null;
+        return {accountId, ...record, ...(matched ? {account: matched} : {})};
       })
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       .slice(0, limit);

@@ -336,7 +336,27 @@ const publicProfile=user=>({
   email:user.email||'',
   ...user.profile,
   shippingAddresses:defaultShippingFromUser(user),
+  ...(user.admin?.reviewStatus?{reviewStatus:user.admin.reviewStatus}:{}),
 });
+
+const adminCustomerView=user=>({
+  id:user.id,
+  phone:user.phone,
+  email:user.email||'',
+  createdAt:user.createdAt?new Date(user.createdAt).toISOString():null,
+  profile:{
+    ...(user.profile||{}),
+    shippingAddresses:defaultShippingFromUser(user),
+  },
+  admin:{
+    misaCode:user.admin?.misaCode||'',
+    reviewStatus:user.admin?.reviewStatus||'pending',
+    reviewNote:user.admin?.reviewNote||'',
+    reviewedAt:user.admin?.reviewedAt||null,
+  },
+});
+
+const VALID_REVIEW_STATUSES=new Set(['pending','approved','needs_info']);
 
 export class CustomerAccounts{
   constructor(state){
@@ -436,6 +456,62 @@ export class CustomerAccounts{
   async handle(request){
     const path=new URL(request.url).pathname,body=await request.json(),storage=this.state.storage;
     const client=request.headers.get('X-Client-Key')||'unknown';
+    if(path==='/internal/admin/customers/list'){
+      const limit=Math.min(500,Math.max(1,Number.parseInt(body?.limit,10)||300));
+      const customers=[];
+      let startAfter;
+      do{
+        const rows=await storage.list({prefix:'user:',limit:200,...(startAfter?{startAfter}:{})});
+        for(const [,user] of rows){
+          if(user?.id)customers.push(adminCustomerView(user));
+        }
+        startAfter=rows.size===200?[...rows.keys()].at(-1):null;
+      }while(startAfter&&customers.length<2000);
+      customers.sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+      return json({ok:true,total:customers.length,customers:customers.slice(0,limit)});
+    }
+    if(path==='/internal/admin/customers/review'){
+      const customerId=clean(body?.customerId);
+      if(!customerId||customerId.length>80)throw new AccountError('Thiếu mã khách hàng hợp lệ.');
+      const user=await storage.get('user:'+customerId);
+      if(!user)throw new AccountError('Không tìm thấy khách hàng.',404);
+      const misaCode=clean(body?.misaCode).replace(/\s+/g,'').toUpperCase();
+      if(misaCode&&!/^[A-Z0-9._-]{1,30}$/.test(misaCode)){
+        throw new AccountError('Mã khách hàng MISA chỉ gồm chữ không dấu, số và ký tự . _ - (tối đa 30 ký tự).');
+      }
+      const reviewStatus=clean(body?.reviewStatus||'pending');
+      if(!VALID_REVIEW_STATUSES.has(reviewStatus))throw new AccountError('Trạng thái duyệt hồ sơ không hợp lệ.');
+      const reviewNote=clean(body?.reviewNote).slice(0,300);
+      user.admin={
+        misaCode,
+        reviewStatus,
+        reviewNote,
+        reviewedAt:new Date().toISOString(),
+      };
+      await storage.put('user:'+user.id,user);
+      return json({ok:true,customer:adminCustomerView(user)});
+    }
+    if(path==='/internal/admin/customers/doc'){
+      const customerId=clean(body?.customerId);
+      const docId=clean(body?.docId);
+      if(!customerId||customerId.length>80||!/^[a-f0-9]{24}$/.test(docId)){
+        throw new AccountError('Mã khách hàng hoặc mã tệp không hợp lệ.');
+      }
+      const doc=await storage.get(`doc:${customerId}:${docId}`);
+      if(!doc?.bytes||!doc?.mime)throw new AccountError('Không tìm thấy tệp hồ sơ.',404);
+      const bytes=doc.bytes instanceof Uint8Array?doc.bytes:new Uint8Array(doc.bytes);
+      return json({
+        ok:true,
+        doc:{
+          id:doc.id,
+          name:doc.name,
+          mime:doc.mime,
+          kind:doc.kind,
+          size:doc.size,
+          dataUrl:`data:${doc.mime};base64,${encodeBase64Bytes(bytes)}`,
+        },
+      });
+    }
     if(path==='/auth/reset/abort'){
       if(typeof body.userId==='string'&&body.userId)await storage.delete('reset:'+body.userId);
       return json({ok:true});

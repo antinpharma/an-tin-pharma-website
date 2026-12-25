@@ -419,3 +419,415 @@ export function exportProductsToCsv(products = []) {
   }
   return '\uFEFF' + lines.join('\r\n');
 }
+
+// ============================================================
+// NATIVE .XLSX WRITER & MISA AMIS KE TOAN + meInvoice EXPORTERS
+// ============================================================
+const encoder = new TextEncoder();
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function escapeXml(str = '') {
+  return String(str ?? '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function colIndexToRef(idx) {
+  let n = idx + 1;
+  let ref = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    ref = String.fromCharCode(65 + rem) + ref;
+    n = Math.floor((n - 1) / 26);
+  }
+  return ref;
+}
+
+function buildZipStore(files) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const [name, content] of Object.entries(files)) {
+    const nameBytes = encoder.encode(name);
+    const dataBytes = content instanceof Uint8Array ? content : encoder.encode(String(content));
+    const sum = crc32(dataBytes);
+
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true); // Store (no compression)
+    lv.setUint32(14, sum, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    localParts.push(local, dataBytes);
+
+    const cd = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, sum, true);
+    cv.setUint32(20, dataBytes.length, true);
+    cv.setUint32(24, dataBytes.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+    cdParts.push(cd);
+
+    offset += local.length + dataBytes.length;
+  }
+
+  const cdLen = cdParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  const count = Object.keys(files).length;
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, count, true);
+  ev.setUint16(10, count, true);
+  ev.setUint32(12, cdLen, true);
+  ev.setUint32(16, offset, true);
+
+  const totalLen = offset + cdLen + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const part of [...localParts, ...cdParts, eocd]) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
+function buildSheetXml(headers, rows) {
+  const allRows = [headers, ...rows];
+  const widths = headers.map((h, colIdx) => {
+    let maxLen = String(h ?? '').length;
+    for (const r of rows) {
+      const len = String(r[colIdx] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return Math.min(48, Math.max(12, maxLen + 3));
+  });
+  const colsXml = `<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`;
+  const rowsXml = allRows.map((row, rIdx) => {
+    const rNum = rIdx + 1;
+    const isHead = rIdx === 0;
+    const cellsXml = row.map((val, cIdx) => {
+      const ref = `${colIndexToRef(cIdx)}${rNum}`;
+      const styleAttr = isHead ? ' s="1"' : '';
+      if (!isHead && typeof val === 'number' && Number.isFinite(val)) {
+        return `<c r="${ref}"${styleAttr}><v>${val}</v></c>`;
+      }
+      const text = String(val ?? '');
+      return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`;
+    }).join('');
+    return `<row r="${rNum}">${cellsXml}</row>`;
+  }).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  ${colsXml}
+  <sheetData>${rowsXml}</sheetData>
+</worksheet>`;
+}
+
+export function buildXlsxBytes(sheets = []) {
+  const safeSheets = (sheets.length ? sheets : [{name: 'Sheet1', headers: [], rows: []}]).map((s, idx) => ({
+    name: String(s.name || `Sheet${idx + 1}`).replace(/[\\/*?:[\]]/g, '').slice(0, 31) || `Sheet${idx + 1}`,
+    headers: Array.isArray(s.headers) ? s.headers : [],
+    rows: Array.isArray(s.rows) ? s.rows : [],
+  }));
+
+  const files = {
+    '[Content_Types].xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${safeSheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('\n  ')}
+</Types>`,
+    '_rels/.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`,
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${safeSheets.map((s, i) => `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('\n    ')}
+  </sheets>
+</workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${safeSheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('\n  ')}
+  <Relationship Id="rId${safeSheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Arial"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0B4F4A"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+  </cellXfs>
+</styleSheet>`,
+  };
+
+  safeSheets.forEach((s, i) => {
+    files[`xl/worksheets/sheet${i + 1}.xml`] = buildSheetXml(s.headers, s.rows);
+  });
+
+  return buildZipStore(files);
+}
+
+export function suggestMisaCustomerCode(customer) {
+  const existing = String(customer?.admin?.misaCode || '').trim().toUpperCase();
+  if (existing) return existing;
+  const digits = String(customer?.phone || '').replace(/\D/g, '');
+  if (digits.length >= 6) return 'KH' + digits.slice(-6);
+  const idClean = String(customer?.id || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+  return 'KH' + (idClean || '000001');
+}
+
+function formatDateVn(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  const vn = new Date(d.getTime() + 7 * 3600000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function inferUnitFromProduct(product, fallbackName = '') {
+  const direct = String(product?.misaUnit || '').trim();
+  if (direct) return direct;
+  const src = `${product?.spec || ''} ${product?.name || fallbackName}`.toLowerCase();
+  if (/\b(?:hộp|hop|h\/)\b|\(h\//i.test(src)) return 'Hộp';
+  if (/\b(?:chai|lọ|lo|c\/)\b|\(c\//i.test(src)) return 'Chai';
+  if (/\b(?:tuýp|tuyp|tube|t\/)\b|\(t\//i.test(src)) return 'Tuýp';
+  if (/\b(?:vỉ|vi)\b|\(vỉ\//i.test(src)) return 'Vỉ';
+  if (/\b(?:gói|goi)\b/i.test(src)) return 'Gói';
+  if (/\b(?:ống|ong)\b/i.test(src)) return 'Ống';
+  return 'Hộp';
+}
+
+const REVIEW_LABEL = {approved: 'Đã duyệt', pending: 'Chờ duyệt', needs_info: 'Cần bổ sung'};
+
+export function buildMisaCustomerRows(customers = []) {
+  const headers = [
+    'Mã khách hàng (*)',
+    'Tên khách hàng (*)',
+    'Loại khách hàng',
+    'Mã số thuế',
+    'Địa chỉ',
+    'Người mua hàng / Liên hệ',
+    'Điện thoại',
+    'Email nhận hóa đơn',
+    'Nhóm khách hàng',
+    'Số GPKD',
+    'Số ĐĐKKDD',
+    'Số GPP / GDP',
+    'Địa chỉ giao hàng mặc định',
+    'Trạng thái duyệt',
+    'Ghi chú nội bộ',
+  ];
+  const rows = customers.map(c => {
+    const p = c?.profile || {};
+    const biz = p.business || {};
+    const inv = p.invoice || {};
+    const lic = biz.licenses || {};
+    const shipList = Array.isArray(p.shippingAddresses) ? p.shippingAddresses : [];
+    const defShip = shipList.find(a => a.isDefault) || shipList[0] || null;
+    const shipAddr = defShip
+      ? [defShip.address, defShip.ward, defShip.province].filter(Boolean).join(', ')
+      : [p.address, p.ward, p.province].filter(Boolean).join(', ');
+    const bizAddr = biz.address
+      ? [biz.address, biz.ward, biz.province].filter(Boolean).join(', ')
+      : '';
+    const taxCode = String(inv.taxCode || biz.taxCode || '');
+    const isOrg = Boolean(inv.companyName || biz.businessName || /^\d{10}(?:-\d{3})?$/.test(taxCode));
+    return [
+      suggestMisaCustomerCode(c),
+      inv.companyName || biz.businessName || p.name || '',
+      isOrg ? 'Tổ chức' : 'Cá nhân',
+      taxCode,
+      inv.companyAddress || bizAddr || shipAddr,
+      inv.buyerFullName || biz.legalRep || p.name || '',
+      String(c.phone || ''),
+      inv.email || c.email || '',
+      biz.entityType || '',
+      lic.businessReg?.number || '',
+      lic.pharmaEligibility?.number || '',
+      lic.gpp?.number || '',
+      shipAddr,
+      REVIEW_LABEL[c?.admin?.reviewStatus] || 'Chờ duyệt',
+      c?.admin?.reviewNote || '',
+    ];
+  });
+  return {headers, rows};
+}
+
+export function exportCustomersToMisaXlsx(customers = []) {
+  const {headers, rows} = buildMisaCustomerRows(customers);
+  return buildXlsxBytes([{name: 'Khach_hang_MISA_AMIS', headers, rows}]);
+}
+
+export function exportCustomersToCsv(customers = []) {
+  const {headers, rows} = buildMisaCustomerRows(customers);
+  const escapeCell = value => {
+    const str = String(value ?? '');
+    if (/[",\r\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
+    return str;
+  };
+  return '\uFEFF' + [headers, ...rows].map(r => r.map(escapeCell).join(',')).join('\r\n');
+}
+
+export function exportOrdersToMisaXlsx(orders = [], {
+  customersById = new Map(),
+  productsById = new Map(),
+  vatMode = 'auto',
+  warehouseCode = 'KHO_DN',
+  paymentMethod = 'Chưa thu tiền',
+} = {}) {
+  const headers = [
+    'Hình thức bán hàng',
+    'Phương thức thanh toán',
+    'Kiêm phiếu xuất kho',
+    'Lập kèm hóa đơn',
+    'Ngày hạch toán (*)',
+    'Ngày chứng từ (*)',
+    'Số chứng từ (*)',
+    'Ngày hóa đơn',
+    'Mã khách hàng',
+    'Tên khách hàng',
+    'Mã số thuế',
+    'Địa chỉ',
+    'Người mua hàng',
+    'Email nhận hóa đơn',
+    'Diễn giải',
+    'Mã hàng (*)',
+    'Tên hàng',
+    'Kho',
+    'ĐVT',
+    'Số lượng',
+    'Đơn giá',
+    'Thành tiền',
+    '% thuế GTGT',
+    'Tiền thuế GTGT',
+    'Tổng tiền thanh toán',
+    'Địa chỉ giao hàng',
+    'SĐT nhận hàng',
+  ];
+
+  const rows = [];
+  for (const order of orders) {
+    const acc = order.account || (order.accountId ? customersById.get(order.accountId) : null) || null;
+    const p = acc?.profile || {};
+    const biz = p.business || {};
+    const inv = p.invoice || {};
+    const shipList = Array.isArray(p.shippingAddresses) ? p.shippingAddresses : [];
+    const defShip = shipList.find(a => a.isDefault) || shipList[0] || null;
+
+    const dateStr = formatDateVn(order.createdAt);
+    const shortId = String(order.requestId || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() || 'DONWEB';
+    const voucherNo = `BH-${shortId}`;
+    const misaCustCode = acc ? suggestMisaCustomerCode(acc) : '';
+    const custName = inv.companyName || biz.businessName || order.customer?.name || p.name || '';
+    const taxCode = String(inv.taxCode || biz.taxCode || '');
+    const bizAddr = biz.address ? [biz.address, biz.ward, biz.province].filter(Boolean).join(', ') : '';
+    const shipAddr = order.customer?.address
+      || (defShip ? [defShip.address, defShip.ward, defShip.province].filter(Boolean).join(', ') : [p.address, p.ward, p.province].filter(Boolean).join(', '));
+    const invoiceAddr = inv.companyAddress || bizAddr || shipAddr;
+    const buyerName = inv.buyerFullName || biz.legalRep || order.customer?.name || p.name || '';
+    const invoiceEmail = inv.email || acc?.email || '';
+    const shipPhone = String(order.customer?.phone || defShip?.phone || acc?.phone || '');
+    const description = `Bán hàng dược phẩm - ${custName || buyerName} (#${shortId})`;
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    for (const it of items) {
+      const prod = productsById.get(String(it.productId || '')) || null;
+      const qty = Number(it.quantity) || 0;
+      const unitPrice = Number.isFinite(it.price) ? Number(it.price) : 0;
+      const amount = qty * unitPrice;
+      const cat = String(prod?.category || '').toLowerCase();
+      let vatRate = 5;
+      if (vatMode === 'auto') {
+        vatRate = (cat.includes('thuốc') || !cat) ? 5 : 8;
+      } else if (vatMode === 'none') {
+        vatRate = 0;
+      } else {
+        const parsed = Number(vatMode);
+        vatRate = Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
+      }
+      const vatAmount = Math.round(amount * vatRate / 100);
+      const grandTotal = amount + vatAmount;
+      const itemCode = String(prod?.skuCode || prod?.misaCode || it.productId || '');
+      const unit = inferUnitFromProduct(prod, it.name);
+
+      rows.push([
+        'Bán hàng hóa trong nước',
+        paymentMethod,
+        'Có',
+        'Có',
+        dateStr,
+        dateStr,
+        voucherNo,
+        dateStr,
+        misaCustCode,
+        custName,
+        taxCode,
+        invoiceAddr,
+        buyerName,
+        invoiceEmail,
+        description,
+        itemCode,
+        it.name || prod?.name || it.productId || '',
+        warehouseCode,
+        unit,
+        qty,
+        unitPrice,
+        amount,
+        vatMode === 'none' ? 'KCT' : vatRate,
+        vatAmount,
+        grandTotal,
+        shipAddr,
+        shipPhone,
+      ]);
+    }
+  }
+
+  return buildXlsxBytes([{name: 'Chung_tu_ban_hang_MISA', headers, rows}]);
+}

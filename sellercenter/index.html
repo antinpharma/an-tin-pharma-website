@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://api.antinpharma.vn" crossorigin>
   <link rel="dns-prefetch" href="https://api.antinpharma.vn">
   <link rel="dns-prefetch" href="https://antinpharma.vn">
-  <link rel="stylesheet" href="styles.css?v=20261220-banner-rotate-1">
-  <link rel="modulepreload" href="app.js?v=20261220-sec-1">
-  <link rel="modulepreload" href="spreadsheet.js?v=20261220-perf-2">
+  <link rel="stylesheet" href="styles.css?v=20261225-misa-customers-1">
+  <link rel="modulepreload" href="app.js?v=20261225-misa-customers-1">
+  <link rel="modulepreload" href="spreadsheet.js?v=20261225-misa-customers-1">
 </head>
 <body>
   <!-- LOGIN GATE -->
@@ -103,6 +103,12 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
           <span>Quảng cáo hãng dược</span>
           <span class="nav-badge nav-badge-soft" id="navBannersCount">0</span>
+        </button>
+
+        <button class="nav-item" data-view="customers" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Khách hàng doanh nghiệp</span>
+          <span class="nav-badge nav-badge-soft" id="navCustomersCount" hidden>0</span>
         </button>
 
         <button class="nav-item" data-view="orders" type="button">
@@ -894,16 +900,139 @@
           <div id="draftsContainer" class="card"></div>
         </section>
 
-        <!-- VIEW 6: ORDERS -->
+        <!-- VIEW 5D: B2B CUSTOMERS & MISA DIRECTORY -->
+        <section id="view-customers" class="view-section" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Khách hàng doanh nghiệp &amp; Hồ sơ MISA AMIS</h1>
+              <p class="subtitle">Quản lý 4 mục thông tin khách đăng ký (Doanh nghiệp &amp; giấy phép, Xuất hoá đơn VAT, Tài khoản, Giao hàng), duyệt hồ sơ GPKD/GPP, gắn Mã KH MISA và xuất Excel nhập trực tiếp vào <strong>MISA AMIS Kế toán</strong>.</p>
+            </div>
+            <div class="page-head-actions">
+              <button id="refreshCustomersBtn" class="btn btn-outline" type="button">↻ Tải lại</button>
+              <button id="exportCustomersCsvBtn" class="btn btn-outline" type="button">📄 Xuất CSV</button>
+              <button id="exportCustomersMisaBtn" class="btn btn-primary" type="button">📥 Xuất Excel MISA AMIS (.xlsx)</button>
+            </div>
+          </div>
+
+          <div id="customersKpiGrid" class="report-kpi-grid"></div>
+
+          <div class="card mt-16">
+            <div class="misa-toolbar">
+              <div class="misa-search-wrap">
+                <input id="customerSearchInput" type="search" placeholder="Tìm tên nhà thuốc, MST, SĐT, Mã KH MISA, số GPKD…">
+              </div>
+              <select id="customerEntityFilter">
+                <option value="all">Tất cả loại hình</option>
+                <option value="Nhà thuốc">Nhà thuốc</option>
+                <option value="Quầy thuốc">Quầy thuốc</option>
+                <option value="Phòng khám">Phòng khám</option>
+                <option value="Công ty dược">Công ty dược</option>
+                <option value="Bệnh viện / Cơ sở y tế">Bệnh viện / Cơ sở y tế</option>
+                <option value="Cửa hàng TPCN / Dược mỹ phẩm">Cửa hàng TPCN / Dược mỹ phẩm</option>
+                <option value="__none">Chưa điền hồ sơ DN</option>
+              </select>
+              <select id="customerReviewFilter">
+                <option value="all">Tất cả trạng thái duyệt</option>
+                <option value="pending">Chờ duyệt</option>
+                <option value="approved">Đã duyệt</option>
+                <option value="needs_info">Cần bổ sung</option>
+                <option value="no_misa_code">Chưa gắn Mã KH MISA</option>
+                <option value="has_vat">Đã đủ thông tin xuất HĐ VAT</option>
+              </select>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="min-width:220px">Khách hàng / Đơn vị</th>
+                    <th style="min-width:170px">Mã KH MISA &amp; MST</th>
+                    <th style="min-width:230px">Thông tin xuất hoá đơn VAT</th>
+                    <th style="min-width:155px">Hồ sơ &amp; Duyệt</th>
+                    <th class="col-actions">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="customersTableBody"></tbody>
+              </table>
+            </div>
+            <div class="table-footer">
+              <div id="customersSummary" class="table-summary"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: ORDERS & MISA AMIS INVOICE EXPORT -->
         <section id="view-orders" class="view-section" hidden>
           <div class="page-head">
             <div>
-              <h1>Đơn hàng từ website antinpharma.vn</h1>
-              <p class="subtitle">Danh sách yêu cầu đặt hàng khách đã gửi qua website và chuyển về Zalo Bot An Tín.</p>
+              <h1>Đơn hàng website &amp; Xuất hoá đơn MISA AMIS</h1>
+              <p class="subtitle">Tổng hợp đơn đặt hàng kèm thông tin xuất hoá đơn VAT và xuất trực tiếp file Excel (.xlsx) nhập vào <strong>MISA AMIS Kế toán → Bán hàng</strong> để phát hành <strong>meInvoice</strong>.</p>
             </div>
-            <button id="refreshOrdersBtn" class="btn btn-outline" type="button">↻ Tải lại đơn hàng</button>
+            <div class="page-head-actions">
+              <button id="refreshOrdersBtn" class="btn btn-outline" type="button">↻ Tải lại đơn hàng</button>
+              <button id="exportOrderCustomersMisaBtn" class="btn btn-outline" type="button">📥 Xuất Excel KH của đơn (.xlsx)</button>
+              <button id="exportOrdersMisaBtn" class="btn btn-primary" type="button">📊 Xuất Excel lập Hoá đơn MISA (.xlsx)</button>
+            </div>
           </div>
-          <div id="ordersContainer" class="card"></div>
+
+          <div class="card misa-orders-bar">
+            <div class="misa-orders-filters">
+              <div class="field">
+                <label for="orderSearchInput">Tìm kiếm</label>
+                <input id="orderSearchInput" type="search" placeholder="Mã đơn, tên KH, MST, SĐT, tên thuốc…">
+              </div>
+              <div class="field">
+                <label for="orderFromDate">Từ ngày</label>
+                <input id="orderFromDate" type="date">
+              </div>
+              <div class="field">
+                <label for="orderToDate">Đến ngày</label>
+                <input id="orderToDate" type="date">
+              </div>
+              <div class="field">
+                <label for="misaVatMode">Thuế GTGT</label>
+                <select id="misaVatMode">
+                  <option value="auto" selected>Tự động (Thuốc 5% · Khác 8%)</option>
+                  <option value="5">5% (Thuốc)</option>
+                  <option value="8">8%</option>
+                  <option value="10">10%</option>
+                  <option value="0">0%</option>
+                  <option value="none">Không chịu thuế (KCT)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="misaWarehouseCode">Kho xuất MISA</label>
+                <select id="misaWarehouseCode">
+                  <option value="KHO_DN" selected>KHO_DN (Kho Đà Nẵng)</option>
+                  <option value="KHO_BD">KHO_BD (Kho Bình Dương)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="misaPaymentMethod">Thanh toán</label>
+                <select id="misaPaymentMethod">
+                  <option value="Chưa thu tiền" selected>Chưa thu tiền (Công nợ)</option>
+                  <option value="Thu tiền ngay - Chuyển khoản">Thu tiền ngay - Chuyển khoản</option>
+                  <option value="Thu tiền ngay - Tiền mặt">Thu tiền ngay - Tiền mặt</option>
+                </select>
+              </div>
+            </div>
+            <div class="misa-orders-select-row">
+              <label class="inline-check">
+                <input id="selectAllOrdersMisa" type="checkbox">
+                <span>Chọn tất cả đơn đang lọc (<strong id="ordersSelectedCount">0</strong> / <span id="ordersFilteredCount">0</span> đơn)</span>
+              </label>
+              <details class="misa-guide-inline">
+                <summary>Hướng dẫn nhập vào MISA AMIS Kế toán &amp; phát hành meInvoice (3 bước)</summary>
+                <ol>
+                  <li><strong>Nhập Khách hàng mới (nếu có):</strong> Trên MISA AMIS vào <em>Danh mục → Đối tượng → Khách hàng → Nhập từ Excel</em>, chọn file <strong>Xuất Excel KH</strong> (giữ nguyên số 0 đầu của MST &amp; SĐT).</li>
+                  <li><strong>Nhập Chứng từ bán hàng kèm Hoá đơn:</strong> Vào <em>Bán hàng → Bán hàng hoá, dịch vụ → Nhập từ Excel</em>, tải file <strong>Xuất Excel lập Hoá đơn MISA (.xlsx)</strong>. Cột <code>Mã khách hàng</code>, <code>Mã số thuế</code>, <code>Mã hàng</code>, <code>Số lượng</code>, <code>Đơn giá</code>, <code>% thuế GTGT</code> đã điền sẵn theo từng dòng thuốc.</li>
+                  <li><strong>Phát hành meInvoice:</strong> Kiểm tra lại số lô/hạn dùng trên chứng từ vừa nhập rồi bấm <strong>Phát hành hoá đơn điện tử (meInvoice)</strong> gửi thẳng về Email nhận hoá đơn của khách.</li>
+                </ol>
+              </details>
+            </div>
+          </div>
+
+          <div id="ordersContainer" class="card mt-16"></div>
         </section>
 
         <!-- VIEW 7: SETTINGS -->
@@ -1098,12 +1227,57 @@
     </div>
   </dialog>
 
+  <!-- CUSTOMER DETAIL & LICENSE REVIEW MODAL -->
+  <dialog id="customerDetailModal" class="modal-dialog modal-lg">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="custModalTitle">Hồ sơ khách hàng doanh nghiệp</h2>
+          <small id="custModalSub" class="muted"></small>
+        </div>
+        <button id="closeCustModalBtn" class="icon-btn" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body cust-modal-body">
+        <div id="custModalContent" class="cust-detail-grid"></div>
+        <form id="custReviewForm" class="cust-review-box form-stack">
+          <input type="hidden" id="custReviewId" value="">
+          <h3>Duyệt hồ sơ &amp; Gắn mã MISA AMIS</h3>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="custMisaCode">Mã khách hàng MISA (dùng để nhập khẩu MISA AMIS)</label>
+              <div class="input-with-btn">
+                <input id="custMisaCode" type="text" maxlength="30" placeholder="VD: KH00123 hoặc NT_MINHTAM">
+                <button id="suggestCustMisaCodeBtn" type="button" class="btn btn-outline btn-sm">Gợi ý mã</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="custReviewStatus">Trạng thái duyệt hồ sơ</label>
+              <select id="custReviewStatus">
+                <option value="pending">Chờ duyệt</option>
+                <option value="approved">✓ Đã duyệt hồ sơ doanh nghiệp</option>
+                <option value="needs_info">⚠ Cần khách bổ sung giấy phép</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="custReviewNote">Ghi chú nội bộ (Kế toán / Kinh doanh)</label>
+            <input id="custReviewNote" type="text" maxlength="300" placeholder="VD: Đã đối chiếu GPKD &amp; GPP bản gốc, áp công nợ 15 ngày…">
+          </div>
+          <div class="modal-actions">
+            <button id="exportSingleCustMisaBtn" type="button" class="btn btn-outline">📥 Xuất Excel MISA khách này</button>
+            <button id="saveCustReviewBtn" type="submit" class="btn btn-primary">✓ Lưu duyệt &amp; Mã KH MISA</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
   <!-- TOAST CONTAINER -->
   <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
   <script defer src="config.js?v=20261220-sec-1"></script>
   <script defer id="scGroupsScript" src="product-groups.js?v=20261220-perf-2"></script>
   <script defer id="scDeptsScript" src="product-departments.js?v=20261220-perf-2"></script>
-  <script type="module" src="app.js?v=20261220-sec-1"></script>
+  <script type="module" src="app.js?v=20261225-misa-customers-1"></script>
 </body>
 </html>

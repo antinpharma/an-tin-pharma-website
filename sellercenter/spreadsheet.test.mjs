@@ -4,6 +4,7 @@ import {deflateRawSync} from 'node:zlib';
 import {
   parseCsv, parseXlsx, parseJsonTable, detectHeaderMapping,
   normalizeImportRows, exportProductsToCsv,
+  exportCustomersToMisaXlsx, exportOrdersToMisaXlsx, suggestMisaCustomerCode,
 } from './spreadsheet.js';
 
 function buildMinimalZip(files) {
@@ -152,4 +153,74 @@ test('parses JSON array or wrapped API payload and exports UTF-8 BOM CSV cleanly
   assert.match(csvOut, /price,nguon_gia,gia_drive_daily,ton_misa,ton_kho_da_nang,ton_kho_bd,tong_ton,quy_tac_ton_10/);
   assert.match(csvOut, /"Sữa rửa mặt, Cetaphil"/);
   assert.match(csvOut, /Giá tự chỉnh \(Đã lưu Drive\),24\.000đ,40,17,23,40,Còn hàng \(Đà Nẵng: 17 \| Bình Dương: 23\),/);
+});
+
+test('generates genuine MISA AMIS .xlsx for customers & sales invoices preserving leading-zero MST/phone', async () => {
+  const customer = {
+    id: 'cust-1',
+    phone: '0905561550',
+    email: 'ketoan@minhtam.vn',
+    profile: {
+      name: 'Nguyễn Minh Tâm',
+      address: '12 Lê Duẩn',
+      ward: 'Phường Hải Châu',
+      province: 'Thành phố Đà Nẵng',
+      business: {
+        entityType: 'Nhà thuốc',
+        businessName: 'Nhà thuốc Minh Tâm',
+        legalRep: 'Nguyễn Minh Tâm',
+        taxCode: '0402298788',
+        licenses: {businessReg: {number: '32B8019905'}, pharmaEligibility: {number: '0371/DKKDD'}, gpp: {number: 'GPP-01'}},
+      },
+      invoice: {
+        buyerFullName: 'Nguyễn Minh Tâm',
+        companyName: 'Hộ Kinh Doanh Nhà thuốc Minh Tâm',
+        taxCode: '0402298788',
+        companyAddress: '12 Lê Duẩn, Phường Hải Châu, TP. Đà Nẵng',
+        email: 'hoadon@minhtam.vn',
+      },
+    },
+    admin: {misaCode: 'KH_MINHTAM', reviewStatus: 'approved', reviewNote: 'Đã duyệt bản gốc'},
+  };
+  assert.equal(suggestMisaCustomerCode(customer), 'KH_MINHTAM');
+  assert.equal(suggestMisaCustomerCode({phone: '0905561550'}), 'KH561550');
+
+  const custXlsx = exportCustomersToMisaXlsx([customer]);
+  const parsedCust = await parseXlsx(custXlsx);
+  assert.equal(parsedCust.rows.length, 1);
+  assert.equal(parsedCust.rows[0]['Mã khách hàng (*)'], 'KH_MINHTAM');
+  assert.equal(parsedCust.rows[0]['Tên khách hàng (*)'], 'Hộ Kinh Doanh Nhà thuốc Minh Tâm');
+  assert.equal(parsedCust.rows[0]['Mã số thuế'], '0402298788');
+  assert.equal(parsedCust.rows[0]['Điện thoại'], '0905561550');
+  assert.equal(parsedCust.rows[0]['Số GPKD'], '32B8019905');
+  assert.equal(parsedCust.rows[0]['Trạng thái duyệt'], 'Đã duyệt');
+
+  const order = {
+    requestId: 'abcd1234-1111-4111-8111-111111111111',
+    createdAt: '2026-12-25T05:00:00.000Z',
+    accountId: 'cust-1',
+    account: customer,
+    items: [
+      {productId: '1146', name: 'Klenzit-c gel (tuýp/15gr)', quantity: 2, price: 100000},
+      {productId: '2379', name: 'Sữa rửa mặt Cetaphil (C/125ml)', quantity: 1, price: 150000},
+    ],
+  };
+  const prodMap = new Map([
+    ['1146', {productId: '1146', skuCode: 'MISA_1146', category: 'Thuốc kê đơn'}],
+    ['2379', {productId: '2379', category: 'Dược mỹ phẩm'}],
+  ]);
+  const ordXlsx = exportOrdersToMisaXlsx([order], {productsById: prodMap, vatMode: 'auto', warehouseCode: 'KHO_DN'});
+  const parsedOrd = await parseXlsx(ordXlsx);
+  assert.equal(parsedOrd.rows.length, 2);
+  assert.equal(parsedOrd.rows[0]['Số chứng từ (*)'], 'BH-ABCD1234');
+  assert.equal(parsedOrd.rows[0]['Mã khách hàng'], 'KH_MINHTAM');
+  assert.equal(parsedOrd.rows[0]['Mã số thuế'], '0402298788');
+  assert.equal(parsedOrd.rows[0]['Mã hàng (*)'], 'MISA_1146');
+  assert.equal(parsedOrd.rows[0]['ĐVT'], 'Tuýp');
+  assert.equal(parsedOrd.rows[0]['% thuế GTGT'], '5');
+  assert.equal(parsedOrd.rows[0]['Tiền thuế GTGT'], '10000');
+  assert.equal(parsedOrd.rows[0]['Tổng tiền thanh toán'], '210000');
+  assert.equal(parsedOrd.rows[1]['ĐVT'], 'Chai');
+  assert.equal(parsedOrd.rows[1]['% thuế GTGT'], '8');
+  assert.equal(parsedOrd.rows[1]['Tiền thuế GTGT'], '12000');
 });
