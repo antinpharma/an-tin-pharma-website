@@ -6,9 +6,10 @@ export {CustomerAccounts};
 const MAX_BODY = 16000;
 const MAX_AUTH_BODY = 48000;
 const MAX_DOC_BODY = 1350000;
-const MAX_PRICE_BODY = 256000;
+const MAX_PRICE_BODY = 1500000;
 const MAX_SELLER_BODY = 600000;
 const MAX_MISA_BODY = 2000000;
+const LOTS_CHUNK_SIZE = 200;
 const SELLER_PATHS = new Set(['/seller/login','/seller/me','/seller/logout','/seller/password','/seller/bootstrap','/seller/misa','/seller/banners/save','/seller/sheet-sync/config','/seller/sheet-sync/push','/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/draft/save','/seller/draft/delete','/seller/media/upload','/seller/pool/import','/seller/pool/search','/seller/pool/clear','/seller/orders','/seller/customers','/seller/customer/review','/seller/customer/doc']);
 const SELLER_MUTATION_PATHS = new Set(['/seller/product/save','/seller/product/reset','/seller/product/bulk','/seller/banners/save','/seller/sheet-sync/push']);
 const AUTH_PATHS = new Set(['/auth/register','/auth/login','/auth/me','/auth/logout','/auth/profile','/auth/password','/auth/delete','/auth/reset/confirm','/auth/doc/upload','/auth/doc/get','/auth/doc/delete']);
@@ -152,6 +153,78 @@ export function validateStockMap(raw){
   return sorted;
 }
 
+export function validateLotsMap(raw){
+  if(raw===undefined||raw===null) return null;
+  if(typeof raw!=='object'||Array.isArray(raw)) throw new OrderError('Danh sách lô date không hợp lệ.');
+  const entries=Object.entries(raw);
+  if(entries.length>5000) throw new OrderError('Số lượng sản phẩm trong bảng lô date vượt giới hạn.');
+  const sorted={};
+  for(const [id,list] of entries.sort(([a],[b])=>a.localeCompare(b))){
+    if(!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw new OrderError(`Mã sản phẩm lô date không hợp lệ: ${singleLine(id).slice(0,40)}`);
+    if(!Array.isArray(list)||list.length>40) throw new OrderError(`Danh sách date không hợp lệ cho mã ${id}.`);
+    const cleaned=[];
+    for(const entry of list){
+      if(!entry||typeof entry!=='object'||Array.isArray(entry)) throw new OrderError(`Dòng date không hợp lệ cho mã ${id}.`);
+      const exp=singleLine(entry.exp||'').slice(0,20);
+      if(exp && !/^\d{2}\/\d{2}\/\d{4}$/.test(exp)) throw new OrderError(`Định dạng Hạn SD không hợp lệ cho mã ${id}: ${exp}`);
+      const qty=entry.qty;
+      if(typeof qty!=='number'||!Number.isInteger(qty)||qty<=0||qty>100000000) throw new OrderError(`Số lượng lô không hợp lệ cho mã ${id}.`);
+      const row={exp,qty};
+      if(Array.isArray(entry.lots)&&entry.lots.length){
+        const lots=[...new Set(entry.lots.map(v=>singleLine(v).slice(0,40)).filter(Boolean))].slice(0,15);
+        if(lots.length) row.lots=lots;
+      }
+      cleaned.push(row);
+    }
+    if(cleaned.length) sorted[id]=cleaned;
+  }
+  return sorted;
+}
+
+export function resolveSiteFromOrigin(origin,env){
+  if(!origin||typeof origin!=='string') return 'antin';
+  const configured=String(env?.THUOCRE_ALLOWED_ORIGIN||'').split(',').map(v=>v.trim().toLowerCase()).filter(Boolean);
+  const norm=origin.trim().toLowerCase();
+  if(configured.includes(norm)) return 'thuocre';
+  try{
+    const host=new URL(norm).hostname.toLowerCase();
+    if(host==='thuocre.vn'||host.endsWith('.thuocre.vn')||host==='thuocre.antinpharma.vn'||/^thuocre-website\.[a-z0-9-]+\.workers\.dev$/.test(host)) return 'thuocre';
+  }catch{}
+  return 'antin';
+}
+
+async function writeThuocreLots(storage,lotsMap,updatedAt){
+  const entries=Object.entries(lotsMap);
+  const prevMeta=await storage.get('lots:thuocre:meta');
+  const prevChunks=Number.isInteger(prevMeta?.chunkCount)?prevMeta.chunkCount:0;
+  const chunkCount=Math.ceil(entries.length/LOTS_CHUNK_SIZE);
+  const puts=[
+    storage.put('lots:thuocre:meta',{version:1,updatedAt,skuCount:entries.length,chunkCount}),
+  ];
+  for(let i=0;i<chunkCount;i++){
+    puts.push(storage.put(`lots:thuocre:chunk:${i}`,Object.fromEntries(entries.slice(i*LOTS_CHUNK_SIZE,(i+1)*LOTS_CHUNK_SIZE))));
+  }
+  await Promise.all(puts);
+  if(prevChunks>chunkCount && typeof storage.delete==='function'){
+    const stale=[];
+    for(let i=chunkCount;i<prevChunks;i++) stale.push(`lots:thuocre:chunk:${i}`);
+    await storage.delete(stale);
+  }
+}
+
+async function readThuocreLots(storage){
+  const meta=await storage.get('lots:thuocre:meta');
+  if(!meta||!Number.isInteger(meta.chunkCount)||meta.chunkCount<=0){
+    return {lots:{},updatedAt:meta?.updatedAt||null};
+  }
+  const chunks=await Promise.all(Array.from({length:meta.chunkCount},(_,i)=>storage.get(`lots:thuocre:chunk:${i}`)));
+  const lots={};
+  for(const ch of chunks){
+    if(ch&&typeof ch==='object') Object.assign(lots,ch);
+  }
+  return {lots,updatedAt:meta.updatedAt||null};
+}
+
 export function checkPriceScale(previous,next){
   if(!previous || typeof previous!=='object') return;
   let compared=0,unitShift=0;
@@ -259,7 +332,7 @@ async function fetchCatalogue(url, {allowTtl = false, forceRefresh = false} = {}
   throw new OrderError('Chưa tải được danh mục để kiểm tra giá và tồn kho. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
 }
 
-export function buildMessages(order,products){
+export function buildMessages(order,products,site='antin'){
   const visibleById=new Map();
   for(const p of products){
     if(p?.visible && p.productId!==undefined && p.productId!==null){
@@ -277,7 +350,8 @@ export function buildMessages(order,products){
     return `${index+1}. ${singleLine(p.name).slice(0,150)} (Mã ${item.productId})\nSL: ${item.quantity} | Giá: ${price===null?'Liên hệ':money(price)} | Thành tiền: ${price===null?'Liên hệ':money(price*item.quantity)}`;
   });
   if(!Number.isSafeInteger(total)) throw new OrderError('Tạm tính vượt giới hạn. Vui lòng liên hệ trực tiếp.');
-  const heading=`YÊU CẦU ĐẶT HÀNG AN TÍN\nMã: ${order.requestId}\nKhách: ${order.customer.name}\nSĐT: ${order.customer.phone}${order.customer.business?'\nĐơn vị: '+order.customer.business:''}${order.customer.address?'\nĐịa chỉ: '+order.customer.address:''}${order.customer.invoice?'\nXuất HĐ VAT: '+order.customer.invoice:''}${order.accountId?'\nMã khách: '+order.accountId:''}`;
+  const title=site==='thuocre'?'YÊU CẦU ĐẶT HÀNG THUOCRE.VN (Kho Đà Nẵng)':'YÊU CẦU ĐẶT HÀNG AN TÍN';
+  const heading=`${title}\nMã: ${order.requestId}\nKhách: ${order.customer.name}\nSĐT: ${order.customer.phone}${order.customer.business?'\nĐơn vị: '+order.customer.business:''}${order.customer.address?'\nĐịa chỉ: '+order.customer.address:''}${order.customer.invoice?'\nXuất HĐ VAT: '+order.customer.invoice:''}${order.accountId?'\nMã khách: '+order.accountId:''}`;
   const footer=`Số loại: ${order.items.length} | Tổng SL: ${quantity}\nTạm tính: ${unknown===order.items.length?'Liên hệ':money(total)}${unknown?`\nChưa gồm ${unknown} sản phẩm cần báo giá.`:''}\nVui lòng liên hệ khách để xác nhận giá và tình trạng hàng.`;
   const chunks=[];
   let text=heading;
@@ -434,7 +508,9 @@ export default {
       if(turnstileAction && env.TURNSTILE_SECRET){
         await verifyTurnstile(env,{token:turnstileToken,action:turnstileAction,remoteip:rawIp});
       }
-      const headers={'Content-Type':'application/json','X-Client-Key':clientKey,Authorization:authHeader,'X-Worker-Origin':workerOrigin};
+      const site=(isSeller||admin)?'antin':resolveSiteFromOrigin(allowedOrigin||origin,env);
+      const sourceSite=site==='thuocre'?'thuocre.vn':'antinpharma.vn';
+      const headers={'Content-Type':'application/json','X-Client-Key':clientKey,Authorization:authHeader,'X-Worker-Origin':workerOrigin,'X-Site':site,'X-Source-Site':sourceSite};
       if(isSeller){
         const stub=env.ORDERS.get(env.ORDERS.idFromName('antin-order-receiver'));
         response=await stub.fetch(new Request('https://internal'+path,{method:'POST',headers,body:JSON.stringify(body)}));
@@ -555,11 +631,13 @@ export class OrderReceiver {
     this.env=env;
     this.inFlight=new Map();
     this.pricesCache=null;
+    this.thuocrePricesCache=null;
     this.overlayCache=new Map();
     this.alarmSet=false;
   }
   invalidateCaches(){
     this.pricesCache=null;
+    this.thuocrePricesCache=null;
     this.overlayCache.clear();
   }
   async ensureAlarm(now=Date.now()){
@@ -624,7 +702,8 @@ export class OrderReceiver {
         });
         if(gate instanceof Response) return gate;
         const u=body.user||{};
-        const text=`YÊU CẦU ĐẶT LẠI MẬT KHẨU AN TÍN\nKhách: ${singleLine(u.name||'Chưa rõ')}\nSĐT: ${singleLine(u.phone||'')}${u.email?'\nEmail: '+singleLine(u.email):''}\nMã xác nhận (hiệu lực 15 phút): ${singleLine(body.code)}\n\nChỉ cung cấp mã này sau khi xác minh đúng chủ tài khoản.`;
+        const resetTitle=request.headers.get('X-Source-Site')==='thuocre.vn'?'YÊU CẦU ĐẶT LẠI MẬT KHẨU THUOCRE.VN':'YÊU CẦU ĐẶT LẠI MẬT KHẨU AN TÍN';
+        const text=`${resetTitle}\nKhách: ${singleLine(u.name||'Chưa rõ')}\nSĐT: ${singleLine(u.phone||'')}${u.email?'\nEmail: '+singleLine(u.email):''}\nMã xác nhận (hiệu lực 15 phút): ${singleLine(body.code)}\n\nChỉ cung cấp mã này sau khi xác minh đúng chủ tài khoản.`;
         const result=await zalo(this.env,'sendMessage',{chat_id:gate.owner,text});
         if(!result?.message_id) throw new OrderError('Chưa gửi được yêu cầu qua Zalo An Tín. Vui lòng thử lại hoặc liên hệ Zalo OA.',502);
         return json({ok:true});
@@ -639,6 +718,33 @@ export class OrderReceiver {
         });
       }
       if(path==='/prices'){
+        const site=request.headers.get('X-Site')==='thuocre'?'thuocre':'antin';
+        if(site==='thuocre'){
+          if(this.thuocrePricesCache){
+            return new Response(this.thuocrePricesCache,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+          }
+          const [record,stockRec,lotsData,sellerItems]=await Promise.all([
+            this.state.storage.get('prices:thuocre'),
+            this.state.storage.get('stocks:thuocre'),
+            readThuocreLots(this.state.storage),
+            typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
+          ]);
+          if(!record?.prices) throw new OrderError('Bảng giá Thuốc Rẻ đang được cập nhật. Vui lòng thử lại sau ít giây.',503);
+          const prices=mergePricesWithSeller(record.prices,sellerItems,{customOnly:true});
+          const payload=JSON.stringify({
+            ok:true,
+            site:'thuocre',
+            updatedAt:record.updatedAt,
+            pricesSha256:record.pricesSha256,
+            count:Object.keys(prices).length,
+            prices,
+            dnStocks:stockRec?.dnStocks||{},
+            lots:lotsData.lots||{},
+            lotsUpdatedAt:lotsData.updatedAt||record.updatedAt,
+          });
+          this.thuocrePricesCache=payload;
+          return new Response(payload,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+        }
         if(this.pricesCache){
           return new Response(this.pricesCache,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
         }
@@ -655,10 +761,43 @@ export class OrderReceiver {
         return new Response(payload,{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
       }
       if(path==='/admin/prices'){
+        const site=body?.site==='thuocre'?'thuocre':'antin';
         const prices=validatePriceMap(body);
-        const bdStocks=validateStockMap(body?.bdStocks);
         const pricesSha256=await hash(JSON.stringify(prices));
         const count=Object.keys(prices).length;
+        if(site==='thuocre'){
+          const dnStocks=validateStockMap(body?.dnStocks);
+          const lots=validateLotsMap(body?.lots);
+          const lotsUpdatedAt=singleLine(body?.lotsUpdatedAt||'').slice(0,60)||null;
+          const result=await this.state.blockConcurrencyWhile(async()=>{
+            const previous=await this.state.storage.get('prices:thuocre');
+            checkPriceScale(previous?.prices,prices);
+            const priceChanged=previous?.prices
+              ? Object.entries(prices).filter(([id,val])=>Object.hasOwn(previous.prices,id)&&previous.prices[id]!==val).length
+              : 0;
+            const updatedAt=new Date().toISOString();
+            await this.state.storage.put('prices:thuocre',{version:1,updatedAt,pricesSha256,count,prices});
+            if(dnStocks){
+              await this.state.storage.put('stocks:thuocre',{version:1,updatedAt,count:Object.keys(dnStocks).length,dnStocks});
+            }
+            if(lots){
+              await writeThuocreLots(this.state.storage,lots,lotsUpdatedAt||updatedAt);
+            }
+            this.thuocrePricesCache=null;
+            return {
+              ok:true,
+              site:'thuocre',
+              count,
+              pricesSha256,
+              priceChanged,
+              updatedAt,
+              ...(dnStocks?{dnStockCount:Object.keys(dnStocks).length}:{}),
+              ...(lots?{lotSkuCount:Object.keys(lots).length}:{}),
+            };
+          });
+          return json(result);
+        }
+        const bdStocks=validateStockMap(body?.bdStocks);
         const result=await this.state.blockConcurrencyWhile(async()=>{
           const previous=await this.state.storage.get('prices:current');
           checkPriceScale(previous?.prices,prices);
@@ -676,13 +815,14 @@ export class OrderReceiver {
         return json(result);
       }
       if(path==='/feedback') {
+        const site=request.headers.get('X-Site')==='thuocre'?'thuocre':'antin';
         const feedback=validateFeedback(body),fingerprint=await hash(JSON.stringify(feedback));
         const id='feedback:'+feedback.requestId,active=this.inFlight.get(id);
         if(active){
           if(active.fingerprint!==fingerprint)throw new ServiceError('Mã góp ý đã được dùng cho nội dung khác.',409);
           return (await active.promise).clone();
         }
-        const promise=this.receiveFeedback(feedback,request.headers.get('X-Client-Key'),fingerprint);
+        const promise=this.receiveFeedback(feedback,request.headers.get('X-Client-Key'),fingerprint,site);
         this.inFlight.set(id,{fingerprint,promise});
         try{return (await promise).clone();}finally{this.inFlight.delete(id);}
       }
@@ -706,6 +846,7 @@ export class OrderReceiver {
         });
         return json({ok:true,paired:true});
       }
+      const site=request.headers.get('X-Site')==='thuocre'?'thuocre':'antin';
       const order=validateOrder(body),fingerprint=await hash(JSON.stringify(order));
       const active=this.inFlight.get(order.requestId);
       if(active){
@@ -713,13 +854,13 @@ export class OrderReceiver {
         return (await active.promise).clone();
       }
       // Retries share the ongoing delivery; persisted receipts protect across restarts.
-      const promise=this.receive(order,request.headers.get('X-Client-Key'),fingerprint);
+      const promise=this.receive(order,request.headers.get('X-Client-Key'),fingerprint,site);
       this.inFlight.set(order.requestId,{fingerprint,promise});
       try{return (await promise).clone();}
       finally{this.inFlight.delete(order.requestId);}
     }catch(error){return json({error:error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError||error instanceof ServiceError||error instanceof SellerError?error.status:503);}
   }
-  async reserve(order,clientKey,fingerprint,rawProducts){
+  async reserve(order,clientKey,fingerprint,rawProducts,site='antin'){
     const acctMinKey=order.accountId?'rate-acct-min:'+order.accountId:null;
     const acctDayKey=order.accountId?'rate-acct-day:'+order.accountId:null;
     const [owner,previous,rate,dayRate,acctMin,acctDay,globalRate]=await Promise.all([
@@ -753,22 +894,23 @@ export class OrderReceiver {
     if(acctDayKey) rateWrites.push(this.state.storage.put(acctDayKey,{time:acctDay && now-acctDay.time<DAY?acctDay.time:now,count:acctDay && now-acctDay.time<DAY?acctDay.count+1:1}));
     await Promise.all(rateWrites);
     await this.ensureAlarm(now);
+    const priceKey=site==='thuocre'?'prices:thuocre':'prices:current';
     const [priceStore,sellerItems]=await Promise.all([
-      this.state.storage.get('prices:current'),
+      this.state.storage.get(priceKey),
       typeof this.state.storage.list==='function'?getAllSellerItems(this.state.storage):{},
     ]);
     if(!priceStore?.prices && rawProducts.some(p=>p.visible && p.price===undefined)){
       throw new OrderError('Chưa tải được bảng giá để kiểm tra đơn hàng. Đơn chưa được gửi; vui lòng thử lại sau ít giây.',503);
     }
-    const products=mergeCatalogueWithSeller(rawProducts,sellerItems,priceStore?.prices??null);
-    const messages=buildMessages(order,products),history=historySnapshot(order,products,now);
+    const products=mergeCatalogueWithSeller(rawProducts,sellerItems,priceStore?.prices??null,{customPriceOnly:site==='thuocre'});
+    const messages=buildMessages(order,products,site),history=historySnapshot(order,products,now,site);
     await Promise.all([
       this.state.storage.put(key,{hash:fingerprint,status:'sending',time:now}),
       ...(history?[this.state.storage.put(history.key,history.record)]:[]),
     ]);
     return {key,owner,messages,time:now,history};
   }
-  async receive(order,clientKey,fingerprint){
+  async receive(order,clientKey,fingerprint,site='antin'){
     // Fast read-only pre-check & external catalogue fetch stay OUTSIDE blockConcurrencyWhile
     // so external HTTP latency never blocks /prices, /catalog/overlay, or other requests.
     try{
@@ -799,14 +941,15 @@ export class OrderReceiver {
       return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
     }
     let rawProducts;
+    const catalogueUrl=site==='thuocre'?(this.env.THUOCRE_CATALOGUE_URL||this.env.CATALOGUE_URL):this.env.CATALOGUE_URL;
     try{
-      rawProducts=await fetchCatalogue(this.env.CATALOGUE_URL);
+      rawProducts=await fetchCatalogue(catalogueUrl);
     }catch(error){
       return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);
     }
     // Only atomic local DO storage reservation runs under the short lock.
     const plan=await this.state.blockConcurrencyWhile(async()=>{
-      try{return await this.reserve(order,clientKey,fingerprint,rawProducts);}
+      try{return await this.reserve(order,clientKey,fingerprint,rawProducts,site);}
       catch(error){return json({error:error instanceof OrderError?error.message:'Dịch vụ tạm thời chưa sẵn sàng.'},error instanceof OrderError?error.status:503);}
     });
     if(plan instanceof Response) return plan;
@@ -826,7 +969,7 @@ export class OrderReceiver {
       return json({error:'Chưa xác nhận gửi đủ danh sách. Vui lòng liên hệ Zalo và cung cấp mã yêu cầu để kiểm tra.',requestId:order.requestId,uncertain:true},502);
     }
   }
-  async receiveFeedback(feedback,clientKey,fingerprint){
+  async receiveFeedback(feedback,clientKey,fingerprint,site='antin'){
     const key='feedback:'+feedback.requestId;
     const plan=await this.state.blockConcurrencyWhile(async()=>{
       try{
@@ -859,7 +1002,7 @@ export class OrderReceiver {
     });
     if(plan instanceof Response)return plan;
     try{
-      const receipt=await zalo(this.env,'sendMessage',{chat_id:plan.owner,text:feedbackMessage(feedback)});
+      const receipt=await zalo(this.env,'sendMessage',{chat_id:plan.owner,text:feedbackMessage(feedback,site)});
       if(!receipt?.message_id)throw Error();
       await this.state.storage.put(key,{hash:fingerprint,status:'sent',time:plan.time});
       return json({ok:true,requestId:feedback.requestId});

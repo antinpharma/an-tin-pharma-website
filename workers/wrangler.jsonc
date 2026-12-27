@@ -11,10 +11,12 @@
     "traces": { "enabled": true }
   },
   "vars": {
-    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io",
+    "ALLOWED_ORIGIN": "https://antinpharma.vn,https://antinpharma.github.io,https://thuocre.vn,https://www.thuocre.vn,https://thuocre.antinpharma.vn,https://thuocre-website.minhtran123hehe.workers.dev",
+    "THUOCRE_ALLOWED_ORIGIN": "https://thuocre.vn,https://www.thuocre.vn,https://thuocre.antinpharma.vn,https://thuocre-website.minhtran123hehe.workers.dev",
     "SELLER_ALLOWED_ORIGIN": "https://sellercenter.antinpharma.vn,https://sellercenter-antin.pages.dev",
-    "TURNSTILE_HOSTNAMES": "antinpharma.vn,antinpharma.github.io",
+    "TURNSTILE_HOSTNAMES": "antinpharma.vn,antinpharma.github.io,thuocre.vn,www.thuocre.vn,thuocre.antinpharma.vn,thuocre-website.minhtran123hehe.workers.dev",
     "CATALOGUE_URL": "https://antinpharma.vn/catalogue.js",
+    "THUOCRE_CATALOGUE_URL": "https://thuocre.antinpharma.vn/catalogue.js",
     "EXPECTED_BOT_ID": "3232808305802016399",
     "REQUIRE_ACCOUNT_LOGIN": "true",
     "SELLER_ADMIN_USER": "antinpharma",

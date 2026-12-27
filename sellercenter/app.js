@@ -7,6 +7,7 @@ import {
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
 const STOREFRONT_URL = String(CFG.STOREFRONT_URL || 'https://antinpharma.vn').replace(/\/+$/, '');
+const THUOCRE_URL = String(CFG.THUOCRE_URL || 'https://thuocre.vn').replace(/\/+$/, '');
 const CATEGORIES = Array.isArray(CFG.CATEGORIES) && CFG.CATEGORIES.length
   ? CFG.CATEGORIES
   : ['Thuốc kê đơn', 'Thuốc không kê đơn', 'Thực phẩm chức năng', 'Dược mỹ phẩm', 'Thiết bị và vật tư y tế', 'Hàng tiêu dùng', 'Khác'];
@@ -35,6 +36,10 @@ const state = {
   view: 'products',
   baseProducts: [],
   sheetPrices: {},
+  thuocrePrices: {},
+  thuocrePricesUpdatedAt: null,
+  thuocreDnStocks: {},
+  thuocreLotsMeta: null,
   overrides: {},
   drafts: [],
   poolCount: 0,
@@ -69,12 +74,14 @@ const state = {
   // Orders & Customers cache
   orders: null,
   orderSearch: '',
+  orderSiteFilter: 'all',
   orderFromDate: '',
   orderToDate: '',
   selectedOrderIds: new Set(),
   customers: null,
   customerMap: new Map(),
   customerSearch: '',
+  customerSiteFilter: 'all',
   customerEntityFilter: 'all',
   customerReviewFilter: 'all',
   activeCustomerId: '',
@@ -219,6 +226,10 @@ function saveBootCache() {
       tokenPrefix: sessionKey,
       admin: state.admin,
       sheetPrices: state.sheetPrices,
+      thuocrePrices: state.thuocrePrices,
+      thuocrePricesUpdatedAt: state.thuocrePricesUpdatedAt,
+      thuocreDnStocks: state.thuocreDnStocks,
+      thuocreLotsMeta: state.thuocreLotsMeta,
       bdStocks: state.bdStocks,
       bdStocksUpdatedAt: state.bdStocksUpdatedAt,
       minTotalStock: state.minTotalStock,
@@ -256,6 +267,10 @@ function restoreBootCache(sessionKey) {
     state.admin = snap.admin || null;
     state.baseProducts = cat.products;
     state.sheetPrices = snap.sheetPrices || {};
+    state.thuocrePrices = snap.thuocrePrices || {};
+    state.thuocrePricesUpdatedAt = snap.thuocrePricesUpdatedAt || null;
+    state.thuocreDnStocks = snap.thuocreDnStocks || {};
+    state.thuocreLotsMeta = snap.thuocreLotsMeta || null;
     state.bdStocks = snap.bdStocks || {};
     state.bdStocksUpdatedAt = snap.bdStocksUpdatedAt || null;
     state.minTotalStock = Number.isInteger(snap.minTotalStock) && snap.minTotalStock > 0 ? snap.minTotalStock : 10;
@@ -537,6 +552,10 @@ async function loadBootstrap({silent = false, forceFreshCatalogue = false} = {})
       state.baseProducts = [];
     }
     state.sheetPrices = boot.sheetPrices || {};
+    state.thuocrePrices = boot.thuocrePrices || {};
+    state.thuocrePricesUpdatedAt = boot.thuocrePricesUpdatedAt || null;
+    state.thuocreDnStocks = boot.thuocreDnStocks || {};
+    state.thuocreLotsMeta = boot.thuocreLotsMeta || null;
     state.bdStocks = boot.bdStocks || {};
     state.bdStocksUpdatedAt = boot.bdStocksUpdatedAt || null;
     state.minTotalStock = Number.isInteger(boot.minTotalStock) && boot.minTotalStock > 0 ? boot.minTotalStock : 10;
@@ -859,7 +878,8 @@ function renderDashboard() {
 function renderSyncRows() {
   const s = state.sheetSyncStatus;
   return `
-    <div class="sync-row"><span>Website công khai</span><strong><a href="${esc(STOREFRONT_URL)}" target="_blank" rel="noopener noreferrer" style="color:var(--brand)">antinpharma.vn ↗</a></strong></div>
+    <div class="sync-row"><span>Website công khai</span><strong><a href="${esc(STOREFRONT_URL)}" target="_blank" rel="noopener noreferrer" style="color:var(--brand)">antinpharma.vn ↗</a> · <a href="${esc(THUOCRE_URL)}" target="_blank" rel="noopener noreferrer" style="color:#0b6e66">thuocre.vn ↗</a></strong></div>
+    <div class="sync-row"><span>Bảng giá thuocre.vn (CopyofLan cột I)</span><strong>${Object.keys(state.thuocrePrices || {}).length ? `${Object.keys(state.thuocrePrices).length} mã · ${esc(formatDateTime(state.thuocrePricesUpdatedAt))}${state.thuocreLotsMeta?.skuCount ? ` · ${state.thuocreLotsMeta.skuCount} mã có lô/date` : ''}` : 'Chưa đồng bộ'}</strong></div>
     <div class="sync-row"><span>Đồng bộ Sheet gần nhất</span><strong>${esc(s?.checkedAt ? formatDateTime(s.checkedAt) : 'Chưa đọc được')}</strong></div>
     <div class="sync-row"><span>Nhãn nguồn Data sàn</span><strong>${esc(s?.sourceLabel || 'Không rõ')}</strong></div>
     <div class="sync-row"><span>Bảng giá riêng tư (Worker)</span><strong>${esc(formatDateTime(state.pricesUpdatedAt))}</strong></div>
@@ -1047,6 +1067,7 @@ function renderProductList() {
                <span style="font-size:11px;opacity:.6">✎</span>
              </button>
              ${priceSourceBadgeHtml(p)}
+             ${state.thuocrePrices?.[p.productId] ? `<div class="muted-sm" style="margin-top:3px">thuocre.vn: <strong style="color:#0b6e66">${esc(state.thuocrePrices[p.productId])}</strong></div>` : ''}
            </div>`;
 
       const resetTitle = p.source === 'custom' ? 'Xóa vĩnh viễn sản phẩm tự thêm' : 'Khôi phục hoàn toàn về dữ liệu & giá Drive Daily';
@@ -2341,6 +2362,13 @@ function countCustomerDocs(biz) {
     + (biz.pharmacyPhotoFiles?.length || 0);
 }
 
+function siteBadgeHtml(site) {
+  const isThuocre = site === 'thuocre' || site === 'thuocre.vn';
+  return isThuocre
+    ? '<span class="pill pill-green" title="Nguồn từ website thuocre.vn">thuocre.vn</span>'
+    : '<span class="pill pill-slate" title="Nguồn từ website antinpharma.vn">antinpharma.vn</span>';
+}
+
 function getFilteredCustomers() {
   const list = Array.isArray(state.customers) ? state.customers : [];
   const q = stripAccents(state.customerSearch || '');
@@ -2349,6 +2377,10 @@ function getFilteredCustomers() {
     const biz = p.business || {};
     const inv = p.invoice || {};
     const adm = c.admin || {};
+    const srcSite = c.sourceSite || 'antinpharma.vn';
+    if (state.customerSiteFilter !== 'all' && srcSite !== state.customerSiteFilter) {
+      return false;
+    }
     if (state.customerEntityFilter === '__none') {
       if (biz.entityType || biz.businessName) return false;
     } else if (state.customerEntityFilter !== 'all' && biz.entityType !== state.customerEntityFilter) {
@@ -2402,9 +2434,10 @@ function renderCustomersView() {
   const pending = all.filter(c => (c.admin?.reviewStatus || 'pending') === 'pending').length;
   const withMisa = all.filter(c => Boolean(c.admin?.misaCode)).length;
   const withVat = all.filter(c => Boolean(c.profile?.invoice?.companyName && c.profile?.invoice?.taxCode)).length;
+  const thuocreCount = all.filter(c => (c.sourceSite || 'antinpharma.vn') === 'thuocre.vn').length;
 
   $('customersKpiGrid').innerHTML = [
-    {label: 'Tổng khách đăng ký', value: all.length, sub: 'Tài khoản trên antinpharma.vn', cls: 'kpi-slate'},
+    {label: 'Tổng khách đăng ký', value: all.length, sub: `antinpharma.vn (${all.length - thuocreCount}) · thuocre.vn (${thuocreCount})`, cls: 'kpi-slate'},
     {label: 'Đã duyệt hồ sơ', value: approved, sub: `${pending} tài khoản chờ duyệt`, cls: 'kpi-green'},
     {label: 'Đã gắn Mã KH MISA', value: withMisa, sub: `${all.length - withMisa} chưa gắn mã`, cls: 'kpi-blue'},
     {label: 'Đủ thông tin xuất HĐ VAT', value: withVat, sub: 'Sẵn sàng xuất MISA AMIS', cls: 'kpi-amber'},
@@ -2427,7 +2460,7 @@ function renderCustomersView() {
       return `<tr>
         <td>
           <strong>${esc(biz.businessName || p.name || '—')}</strong>
-          <div class="muted-sm">${biz.entityType ? `<span class="pill pill-blue">${esc(biz.entityType)}</span> ` : ''}${esc(p.name || '')} · <strong>${esc(c.phone || '')}</strong></div>
+          <div class="muted-sm">${siteBadgeHtml(c.sourceSite)} ${biz.entityType ? `<span class="pill pill-blue">${esc(biz.entityType)}</span> ` : ''}${esc(p.name || '')} · <strong>${esc(c.phone || '')}</strong></div>
           ${c.email ? `<div class="muted-sm">${esc(c.email)}</div>` : ''}
         </td>
         <td>
@@ -2473,7 +2506,7 @@ function openCustomerDetailModal(customerId) {
   const ships = Array.isArray(p.shippingAddresses) ? p.shippingAddresses : [];
 
   $('custModalTitle').textContent = biz.businessName || p.name || 'Hồ sơ khách hàng';
-  $('custModalSub').textContent = `${biz.entityType ? biz.entityType + ' · ' : ''}${c.phone}${c.email ? ' · ' + c.email : ''}${c.createdAt ? ' · ĐK: ' + formatDateTime(c.createdAt) : ''}`;
+  $('custModalSub').textContent = `[${c.sourceSite || 'antinpharma.vn'}] · ${biz.entityType ? biz.entityType + ' · ' : ''}${c.phone}${c.email ? ' · ' + c.email : ''}${c.createdAt ? ' · ĐK: ' + formatDateTime(c.createdAt) : ''}`;
 
   const bizAddr = biz.address ? [biz.address, biz.ward, biz.province].filter(Boolean).join(', ') : '—';
   $('custModalContent').innerHTML = `
@@ -2558,6 +2591,8 @@ function getFilteredOrders() {
   const list = Array.isArray(state.orders) ? state.orders : [];
   const q = stripAccents(state.orderSearch || '');
   return list.filter(order => {
+    const orderSite = order.site === 'thuocre' ? 'thuocre.vn' : 'antinpharma.vn';
+    if (state.orderSiteFilter !== 'all' && orderSite !== state.orderSiteFilter) return false;
     const vnDate = order.createdAt ? new Date(new Date(order.createdAt).getTime() + 7 * 3600000).toISOString().slice(0, 10) : '';
     if (state.orderFromDate && vnDate && vnDate < state.orderFromDate) return false;
     if (state.orderToDate && vnDate && vnDate > state.orderToDate) return false;
@@ -2656,6 +2691,7 @@ function renderOrdersList() {
           <input type="checkbox" data-order-select="${esc(order.requestId)}" ${checked ? 'checked' : ''}>
           <span>
             <strong>Đơn #${esc(String(order.requestId || '').slice(0, 8).toUpperCase())}</strong>
+            ${siteBadgeHtml(order.site)}
             <span class="muted-sm"> · ${esc(formatDateTime(order.createdAt))}${misaCode ? ` · Mã KH MISA: <b>${esc(misaCode)}</b>` : ''}</span>
           </span>
         </label>
@@ -3879,6 +3915,7 @@ function bindEvents() {
   // Customers & MISA AMIS export interactions
   $('refreshCustomersBtn')?.addEventListener('click', () => void loadAndRenderCustomers(true));
   $('customerSearchInput')?.addEventListener('input', e => { state.customerSearch = e.target.value; renderCustomersView(); });
+  $('customerSiteFilter')?.addEventListener('change', e => { state.customerSiteFilter = e.target.value; renderCustomersView(); });
   $('customerEntityFilter')?.addEventListener('change', e => { state.customerEntityFilter = e.target.value; renderCustomersView(); });
   $('customerReviewFilter')?.addEventListener('change', e => { state.customerReviewFilter = e.target.value; renderCustomersView(); });
   $('exportCustomersMisaBtn')?.addEventListener('click', () => {
@@ -3951,6 +3988,7 @@ function bindEvents() {
   // Orders & MISA AMIS invoice export interactions
   $('refreshOrdersBtn').addEventListener('click', () => void loadAndRenderOrders(true));
   $('orderSearchInput')?.addEventListener('input', e => { state.orderSearch = e.target.value; renderOrdersList(); });
+  $('orderSiteFilter')?.addEventListener('change', e => { state.orderSiteFilter = e.target.value; renderOrdersList(); });
   $('orderFromDate')?.addEventListener('change', e => { state.orderFromDate = e.target.value; renderOrdersList(); });
   $('orderToDate')?.addEventListener('change', e => { state.orderToDate = e.target.value; renderOrdersList(); });
   $('selectAllOrdersMisa')?.addEventListener('change', e => {

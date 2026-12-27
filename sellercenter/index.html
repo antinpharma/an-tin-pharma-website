@@ -10,8 +10,8 @@
   <link rel="preconnect" href="https://api.antinpharma.vn" crossorigin>
   <link rel="dns-prefetch" href="https://api.antinpharma.vn">
   <link rel="dns-prefetch" href="https://antinpharma.vn">
-  <link rel="stylesheet" href="styles.css?v=20261225-misa-customers-1">
-  <link rel="modulepreload" href="app.js?v=20261225-misa-customers-1">
+  <link rel="stylesheet" href="styles.css?v=20261227-thuocre-multisite-1">
+  <link rel="modulepreload" href="app.js?v=20261227-thuocre-multisite-1">
   <link rel="modulepreload" href="spreadsheet.js?v=20261225-misa-customers-1">
 </head>
 <body>
@@ -22,8 +22,8 @@
         <img src="logo.svg" alt="An Tín Pharma">
         <div>
           <span class="login-pill">SELLER CENTER</span>
-          <h1>Quản lý sản phẩm An Tín</h1>
-          <p>Thêm, sửa, bật/tắt hàng và cập nhật giá realtime cho <strong>antinpharma.vn</strong></p>
+          <h1>Quản lý sản phẩm An Tín &amp; Thuốc Rẻ</h1>
+          <p>Quản lý chung sản phẩm, khách hàng doanh nghiệp và đơn hàng cho <strong>antinpharma.vn</strong> &amp; <strong>thuocre.vn</strong></p>
         </div>
       </div>
       <form id="loginForm" class="login-form" autocomplete="on">
@@ -125,6 +125,10 @@
       <div class="sidebar-footer">
         <a class="sidebar-store-link" href="https://antinpharma.vn/" target="_blank" rel="noopener noreferrer">
           <span>Mở antinpharma.vn</span>
+          <span aria-hidden="true">↗</span>
+        </a>
+        <a class="sidebar-store-link" id="sidebarThuocreLink" href="https://thuocre.antinpharma.vn/" target="_blank" rel="noopener noreferrer" style="margin-top:6px">
+          <span>Mở thuocre (Demo)</span>
           <span aria-hidden="true">↗</span>
         </a>
         <div class="sidebar-meta" id="sidebarVersion">Realtime overlay</div>
@@ -931,6 +935,11 @@
                 <option value="Cửa hàng TPCN / Dược mỹ phẩm">Cửa hàng TPCN / Dược mỹ phẩm</option>
                 <option value="__none">Chưa điền hồ sơ DN</option>
               </select>
+              <select id="customerSiteFilter" aria-label="Lọc theo website nguồn">
+                <option value="all">Tất cả website</option>
+                <option value="antinpharma.vn">antinpharma.vn</option>
+                <option value="thuocre.vn">thuocre.vn</option>
+              </select>
               <select id="customerReviewFilter">
                 <option value="all">Tất cả trạng thái duyệt</option>
                 <option value="pending">Chờ duyệt</option>
@@ -980,6 +989,14 @@
               <div class="field">
                 <label for="orderSearchInput">Tìm kiếm</label>
                 <input id="orderSearchInput" type="search" placeholder="Mã đơn, tên KH, MST, SĐT, tên thuốc…">
+              </div>
+              <div class="field">
+                <label for="orderSiteFilter">Website nguồn</label>
+                <select id="orderSiteFilter">
+                  <option value="all">Tất cả website</option>
+                  <option value="antinpharma.vn">antinpharma.vn</option>
+                  <option value="thuocre.vn">thuocre.vn</option>
+                </select>
               </div>
               <div class="field">
                 <label for="orderFromDate">Từ ngày</label>
@@ -1275,9 +1292,9 @@
   <!-- TOAST CONTAINER -->
   <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
-  <script defer src="config.js?v=20261220-sec-1"></script>
+  <script defer src="config.js?v=20261227-thuocre-demo-2"></script>
   <script defer id="scGroupsScript" src="product-groups.js?v=20261220-perf-2"></script>
   <script defer id="scDeptsScript" src="product-departments.js?v=20261220-perf-2"></script>
-  <script type="module" src="app.js?v=20261225-misa-customers-1"></script>
+  <script type="module" src="app.js?v=20261227-thuocre-multisite-1"></script>
 </body>
 </html>

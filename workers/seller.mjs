@@ -496,19 +496,26 @@ export function toPublicOverlayItem(item, workerOrigin = '') {
   return out;
 }
 
-export function mergePricesWithSeller(sheetPrices, sellerItems) {
+export function mergePricesWithSeller(sheetPrices, sellerItems, {customOnly = false} = {}) {
   const merged = {...(sheetPrices && typeof sheetPrices === 'object' ? sheetPrices : {})};
   const list = Array.isArray(sellerItems) ? sellerItems : Object.values(sellerItems || {});
   for (const item of list) {
     if (!item?.productId) continue;
+    const id = String(item.productId);
+    if (customOnly) {
+      if (item.mode === 'custom' && !Object.hasOwn(merged, id)) {
+        merged[id] = item.price || 'Liên hệ';
+      }
+      continue;
+    }
     if (item.mode === 'custom' || item.priceMode === 'manual') {
-      merged[String(item.productId)] = item.price || 'Liên hệ';
+      merged[id] = item.price || 'Liên hệ';
     }
   }
   return merged;
 }
 
-export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices = null) {
+export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices = null, {customPriceOnly = false} = {}) {
   const byId = new Map();
   const list = Array.isArray(sellerItems) ? sellerItems : Object.values(sellerItems || {});
   for (const item of list) {
@@ -539,7 +546,7 @@ export function mergeCatalogueWithSeller(baseProducts, sellerItems, sheetPrices 
       if (over.group) next.group = over.group;
       if (Array.isArray(over.departments) && over.departments.length) next.departments = over.departments;
     }
-    if (over && (over.mode === 'custom' || over.priceMode === 'manual')) {
+    if (over && (over.mode === 'custom' || (!customPriceOnly && over.priceMode === 'manual'))) {
       next.price = over.price || 'Liên hệ';
     } else if (sheetPrices !== null) {
       next.price = sheetPrices[id] ?? base.price ?? 'Liên hệ';
@@ -1107,9 +1114,12 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
 
   if (path === '/seller/bootstrap') {
     const misaCfg = getMisaConfig(env);
-    const [priceRecord, stockRecord, itemsMap, draftEntries, storedPoolCount, meta, bannerRecord, sheetCfg, misaStockRecord, sheetSyncStatus] = await Promise.all([
+    const [priceRecord, stockRecord, thuocrePriceRecord, thuocreStockRecord, thuocreLotsMeta, itemsMap, draftEntries, storedPoolCount, meta, bannerRecord, sheetCfg, misaStockRecord, sheetSyncStatus] = await Promise.all([
       storage.get('prices:current'),
       storage.get('stocks:current'),
+      storage.get('prices:thuocre'),
+      storage.get('stocks:thuocre'),
+      storage.get('lots:thuocre:meta'),
       getAllSellerItems(storage),
       listPrefix(storage, 'seller:draft:'),
       storage.get('seller:pool:count'),
@@ -1166,6 +1176,10 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       overlayUpdatedAt: meta?.updatedAt || null,
       pricesUpdatedAt: priceRecord?.updatedAt || null,
       sheetPrices: priceRecord?.prices || {},
+      thuocrePrices: thuocrePriceRecord?.prices || {},
+      thuocrePricesUpdatedAt: thuocrePriceRecord?.updatedAt || null,
+      thuocreDnStocks: thuocreStockRecord?.dnStocks || {},
+      thuocreLotsMeta: thuocreLotsMeta || null,
       bdStocks: stockRecord?.bdStocks || {},
       bdStocksUpdatedAt: stockRecord?.updatedAt || null,
       minTotalStock: 10,

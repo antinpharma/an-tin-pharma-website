@@ -339,10 +339,17 @@ const publicProfile=user=>({
   ...(user.admin?.reviewStatus?{reviewStatus:user.admin.reviewStatus}:{}),
 });
 
+const normalizeSourceSite=raw=>{
+  const s=clean(raw).toLowerCase();
+  return s==='thuocre.vn'||s==='thuocre'?'thuocre.vn':'antinpharma.vn';
+};
+
 const adminCustomerView=user=>({
   id:user.id,
   phone:user.phone,
   email:user.email||'',
+  sourceSite:user.sourceSite||'antinpharma.vn',
+  lastLoginSite:user.lastLoginSite||user.sourceSite||'antinpharma.vn',
   createdAt:user.createdAt?new Date(user.createdAt).toISOString():null,
   profile:{
     ...(user.profile||{}),
@@ -568,6 +575,7 @@ export class CustomerAccounts{
     }
     if(path==='/auth/register'||path==='/auth/login'){
       await this.rate('entry:'+client,20,15*60000);
+      const sourceSite=normalizeSourceSite(request.headers.get('X-Source-Site'));
       if(path==='/auth/register'){
         const phone=normalizePhone(body.phone),phoneKey='phone:'+await digest(phone);
         await this.rate('phone:'+await digest(phone),10,15*60000);
@@ -598,7 +606,7 @@ export class CustomerAccounts{
         ]);
         if(existingPhone)throw new AccountError('Không thể đăng ký số điện thoại này. Hãy thử đăng nhập hoặc bấm Quên mật khẩu.',409);
         if(existingEmail)throw new AccountError('Email này đã được dùng cho tài khoản khác. Hãy thử đăng nhập hoặc dùng email khác.',409);
-        const user={id:crypto.randomUUID(),phone,...(email?{email}:{}),profile,password:passwordRecord(body.password),createdAt:Date.now(),sessions:[]};
+        const user={id:crypto.randomUUID(),phone,...(email?{email}:{}),...(sourceSite!=='antinpharma.vn'?{sourceSite,lastLoginSite:sourceSite}:{}),profile,password:passwordRecord(body.password),createdAt:Date.now(),sessions:[]};
         // Serialize uniqueness check + writes in the Durable Object.
         await Promise.all([
           storage.put('user:'+user.id,user),
@@ -614,6 +622,9 @@ export class CustomerAccounts{
       const record=user?.password||{salt:'00000000000000000000000000000000',hash:'0'.repeat(64)};
       const valid=verifyPassword(body.password,record);
       if(!valid||!user)throw new AccountError('Số điện thoại/email hoặc mật khẩu chưa đúng.',401);
+      if(sourceSite==='thuocre.vn'||user.lastLoginSite){
+        user.lastLoginSite=sourceSite;
+      }
       return json(await this.createSession(user));
     }
     this.checkSessionRate(client);

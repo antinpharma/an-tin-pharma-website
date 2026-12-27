@@ -9,7 +9,7 @@ export function priceVnd(product,quantity=1) {
   return Number.isSafeInteger(n)&&n>0&&Number.isSafeInteger(n*quantity)?n:null;
 }
 const prefix = accountId => 'history:'+encodeURIComponent(accountId)+':';
-export function historySnapshot(order,products,time) {
+export function historySnapshot(order,products,time,site='antin') {
   if(!order.accountId) return null;
   const byId=new Map(products.map(p=>[String(p.productId),p]));
   const items=order.items.map(item=>{
@@ -17,7 +17,7 @@ export function historySnapshot(order,products,time) {
     return {...item,name:line(product.name),price:priceVnd(product,item.quantity)};
   });
   return {key:prefix(order.accountId)+String(9999999999999-time).padStart(13,'0')+':'+order.requestId,
-    record:{requestId:order.requestId,createdAt:new Date(time).toISOString(),status:'sending',items}};
+    record:{requestId:order.requestId,createdAt:new Date(time).toISOString(),status:'sending',items,...(site&&site!=='antin'?{site}:{})}};
 }
 export async function listHistory(storage,body) {
   if(typeof body.accountId!=='string'||!body.accountId) throw new ServiceError('Vui lòng đăng nhập để xem lịch sử.',401);
@@ -38,8 +38,9 @@ export function validateFeedback(body) {
   if(phone&&!/^(?:0|\+84)[0-9]{9}$/.test(phone)) throw new ServiceError('Số điện thoại liên hệ chưa hợp lệ.');
   return {requestId:body.requestId,kind:body.kind,message,customer:{name,phone},...(body.accountId?{accountId:body.accountId}:{})};
 }
-export function feedbackMessage(feedback) {
-  return `${feedback.kind==='bug'?'BÁO LỖI':'GÓP Ý'} WEBSITE AN TÍN\nMã: ${feedback.requestId}\n`+
+export function feedbackMessage(feedback,site='antin') {
+  const siteTitle=site==='thuocre'?'THUOCRE.VN':'AN TÍN';
+  return `${feedback.kind==='bug'?'BÁO LỖI':'GÓP Ý'} WEBSITE ${siteTitle}\nMã: ${feedback.requestId}\n`+
     `${feedback.accountId?'Tài khoản: '+feedback.accountId:'Khách chưa đăng nhập'}\n`+
     `Tên: ${feedback.customer.name||'Không cung cấp'}\nSĐT: ${feedback.customer.phone||'Không cung cấp'}\n\n${feedback.message}`;
 }

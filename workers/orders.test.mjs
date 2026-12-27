@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import worker,{OrderReceiver,validateOrder,readCatalogue,buildMessages,validatePriceMap,checkPriceScale,normalizeClientIp,verifyTurnstile} from './orders.mjs';
+import worker,{OrderReceiver,CustomerAccounts,validateOrder,readCatalogue,buildMessages,validatePriceMap,validateLotsMap,resolveSiteFromOrigin,checkPriceScale,normalizeClientIp,verifyTurnstile} from './orders.mjs';
 
 const id='e387f966-064c-4fd5-8f6b-85ea1dc21ac6';
 const body=()=>({requestId:id,customer:{name:'Khách thử',phone:'0905561550'},items:[{productId:'1146',quantity:2}]});
@@ -443,4 +443,144 @@ test('IPv6 /64 normalization, security headers, Turnstile siteverify, HttpOnly c
     body: JSON.stringify({...body(), accountId: 'acct-spam', requestId: 'e387f966-064c-4fd5-8f6b-85ea1dc21ac9'}),
   }));
   assert.equal(blocked.status, 429);
+});
+
+test('multi-site thuocre.vn: isolated prices + chunked FEFO lots, site-tagged orders and accounts', async t => {
+  // 1. Origin resolution for thuocre.vn and preview workers.dev
+  const multiEnv = {
+    ...env,
+    PRICE_SYNC_KEY: 'sync-secret-test',
+    ALLOWED_ORIGIN: 'https://antinpharma.vn,https://thuocre.vn,https://thuocre-website.minhtran123hehe.workers.dev',
+    THUOCRE_ALLOWED_ORIGIN: 'https://thuocre.vn,https://thuocre-website.minhtran123hehe.workers.dev',
+    THUOCRE_CATALOGUE_URL: 'https://thuocre.test/catalogue.js',
+  };
+  assert.equal(resolveSiteFromOrigin('https://thuocre.vn', multiEnv), 'thuocre');
+  assert.equal(resolveSiteFromOrigin('https://thuocre-website.minhtran123hehe.workers.dev', multiEnv), 'thuocre');
+  assert.equal(resolveSiteFromOrigin('https://antinpharma.vn', multiEnv), 'antin');
+
+  // 2. Validate lots payload
+  const validatedLots = validateLotsMap({
+    '1146': [{exp: '17/09/2029', qty: 500, lots: ['L1', 'L2']}, {exp: '', qty: 12}],
+  });
+  assert.deepEqual(validatedLots['1146'], [{exp: '17/09/2029', qty: 500, lots: ['L1', 'L2']}, {exp: '', qty: 12}]);
+  assert.throws(() => validateLotsMap({'1146': [{exp: '2029-09-17', qty: 10}]}));
+  assert.throws(() => validateLotsMap({'1146': [{exp: '17/09/2029', qty: 0}]}));
+
+  // 3. Push separate prices for antin and thuocre (with dnStocks + lots)
+  const mem = new Map([['owner', 'owner-private-chat']]);
+  let alarm = null, queue = Promise.resolve();
+  const doState = {
+    storage: {
+      get: async k => mem.get(k),
+      put: async (k, v) => mem.set(k, v),
+      delete: async ks => { for (const k of (Array.isArray(ks) ? ks : [ks])) mem.delete(k); },
+      list: async ({prefix = ''} = {}) => new Map([...mem].filter(([k]) => k.startsWith(prefix))),
+      getAlarm: async () => alarm,
+      setAlarm: async v => { alarm = v; },
+    },
+    blockConcurrencyWhile: cb => { const r = queue.then(cb); queue = r.catch(() => {}); return r; },
+  };
+  const receiver = new OrderReceiver(doState, multiEnv);
+
+  const pushAntin = await receiver.fetch(new Request('https://internal/admin/prices', {
+    method: 'POST',
+    body: JSON.stringify({prices: {'1146': '109.900đ'}}),
+  }));
+  assert.equal(pushAntin.status, 200);
+
+  const pushThuocre = await receiver.fetch(new Request('https://internal/admin/prices', {
+    method: 'POST',
+    body: JSON.stringify({
+      site: 'thuocre',
+      prices: {'1146': '111.000đ'},
+      dnStocks: {'1146': 4235},
+      lots: {'1146': [{exp: '29/08/2027', qty: 1316, lots: ['07225']}, {exp: '12/03/2028', qty: 2919}]},
+      lotsUpdatedAt: '27/12/2026 07:23',
+    }),
+  }));
+  assert.equal(pushThuocre.status, 200);
+  const trReceipt = await pushThuocre.json();
+  assert.equal(trReceipt.site, 'thuocre');
+  assert.equal(trReceipt.dnStockCount, 1);
+  assert.equal(trReceipt.lotSkuCount, 1);
+
+  // Add an antin manual price override in seller storage: must affect antin, NOT overwrite thuocre CopyofLan price!
+  mem.set('seller:item:1146', {productId: '1146', mode: 'override', priceMode: 'manual', price: '115.000đ', visible: true});
+  receiver.invalidateCaches();
+
+  const antinPricesRes = await receiver.fetch(new Request('https://internal/prices', {
+    method: 'POST', headers: {'X-Site': 'antin'}, body: '{}',
+  }));
+  const antinPrices = await antinPricesRes.json();
+  assert.equal(antinPrices.prices['1146'], '115.000đ');
+  assert.equal(antinPrices.lots, undefined);
+
+  const thuocrePricesRes = await receiver.fetch(new Request('https://internal/prices', {
+    method: 'POST', headers: {'X-Site': 'thuocre'}, body: '{}',
+  }));
+  const thuocrePrices = await thuocrePricesRes.json();
+  assert.equal(thuocrePrices.site, 'thuocre');
+  assert.equal(thuocrePrices.prices['1146'], '111.000đ');
+  assert.equal(thuocrePrices.dnStocks['1146'], 4235);
+  assert.equal(thuocrePrices.lots['1146'].length, 2);
+  assert.equal(thuocrePrices.lotsUpdatedAt, '27/12/2026 07:23');
+
+  // 4. Order from thuocre.vn uses THUOCRE_CATALOGUE_URL, thuocre price (111.000đ), labels Zalo message, and tags history with site='thuocre'
+  let sentZaloText = '';
+  let fetchedUrl = '';
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (String(url).endsWith('/catalogue.js')) {
+      fetchedUrl = String(url);
+      return new Response('window.ANTIN_PRODUCTS = ' + JSON.stringify([{productId: '1146', name: 'Klenzit-C Gel', visible: true, availability: 'in_stock'}]) + ';');
+    }
+    sentZaloText = JSON.parse(opts.body).text;
+    return Response.json({ok: true, result: {message_id: 'msg-tr-1'}});
+  });
+  const ordRes = await receiver.fetch(new Request('https://internal/orders', {
+    method: 'POST',
+    headers: {'X-Client-Key': 'tr-client', 'X-Site': 'thuocre'},
+    body: JSON.stringify({...body(), accountId: 'acct-tr-1', requestId: 'a387f966-064c-4fd5-8f6b-85ea1dc21ac1'}),
+  }));
+  assert.equal(ordRes.status, 200);
+  assert.equal(fetchedUrl, 'https://thuocre.test/catalogue.js');
+  assert.match(sentZaloText, /YÊU CẦU ĐẶT HÀNG THUOCRE\.VN \(Kho Đà Nẵng\)/);
+  assert.match(sentZaloText, /222\.000đ/);
+  const histEntry = [...mem.entries()].find(([k]) => k.startsWith('history:acct-tr-1:'));
+  assert.ok(histEntry);
+  assert.equal(histEntry[1].site, 'thuocre');
+
+  // 5. CustomerAccounts tags sourceSite when registering from thuocre.vn
+  const acctMem = new Map();
+  let acctAlarm = null, acctQueue = Promise.resolve();
+  const acctDo = new CustomerAccounts({
+    storage: {
+      get: async k => acctMem.get(k),
+      put: async (k, v) => acctMem.set(k, v),
+      delete: async ks => { for (const k of (Array.isArray(ks) ? ks : [ks])) acctMem.delete(k); },
+      list: async ({prefix = ''} = {}) => new Map([...acctMem].filter(([k]) => k.startsWith(prefix))),
+      getAlarm: async () => acctAlarm,
+      setAlarm: async v => { acctAlarm = v; },
+    },
+    blockConcurrencyWhile: cb => { const r = acctQueue.then(cb); acctQueue = r.catch(() => {}); return r; },
+  });
+  const regRes = await acctDo.fetch(new Request('https://internal/auth/register', {
+    method: 'POST',
+    headers: {'X-Client-Key': 'c1', 'X-Source-Site': 'thuocre.vn'},
+    body: JSON.stringify({
+      name: 'Nhà thuốc Đà Nẵng',
+      phone: '0905123456',
+      provinceCode: '48',
+      wardCode: '20194',
+      address: '123 Nguyễn Văn Linh',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      consent: true,
+    }),
+  }));
+  assert.equal(regRes.status, 201);
+  const listRes = await acctDo.fetch(new Request('https://internal/internal/admin/customers/list', {
+    method: 'POST', headers: {'X-Client-Key': 'admin'}, body: JSON.stringify({limit: 50}),
+  }));
+  const listData = await listRes.json();
+  assert.equal(listData.customers[0].sourceSite, 'thuocre.vn');
 });
