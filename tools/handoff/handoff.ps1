@@ -2,6 +2,7 @@
     [ValidateSet('push', 'pull', 'sync', 'status')]
     [string]$Action = 'status',
     [string]$Message = '',
+    [string]$RepoPath = '',
     [switch]$NonInteractive,
     [switch]$ConfirmPush
 )
@@ -82,7 +83,16 @@ if (-not $gitCmd) {
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = (Resolve-Path (Join-Path $scriptDir '..\..')).Path
+if ($RepoPath -and $RepoPath.Trim() -ne '') {
+    $trimmedRepo = $RepoPath.Trim()
+    if (-not (Test-Path -LiteralPath $trimmedRepo)) {
+        Write-Err "[LỖI] Không tìm thấy thư mục dự án: '$trimmedRepo'."
+        exit 1
+    }
+    $repoRoot = (Resolve-Path -LiteralPath $trimmedRepo).Path
+} else {
+    $repoRoot = (Resolve-Path (Join-Path $scriptDir '..\..')).Path
+}
 
 Push-Location $repoRoot
 try {
@@ -124,7 +134,7 @@ try {
         Write-Host '============================================================'
 
         if ($branch -eq 'main' -or $branch -eq 'master') {
-            Write-Err "[CHẶN AN TOÀN] Đang ở nhánh '$branch' (nhánh website thật antinpharma.vn)!"
+            Write-Err "[CHẶN AN TOÀN] Đang ở nhánh '$branch' (nhánh website production)!"
             Write-Warn "Script này CHỈ cho phép đẩy code bàn giao lên nhánh 'dev'."
             Write-Host 'Cách xử lý:'
             Write-Host '  - Nếu chưa có chỉnh sửa mới: chạy pull-dev.bat để tự chuyển sang nhánh dev.'
