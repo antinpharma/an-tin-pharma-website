@@ -1,8 +1,9 @@
 ﻿param(
-    [ValidateSet('push', 'pull', 'status')]
+    [ValidateSet('push', 'pull', 'sync', 'status')]
     [string]$Action = 'status',
     [string]$Message = '',
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [switch]$ConfirmPush
 )
 
 $ErrorActionPreference = 'Continue'
@@ -64,8 +65,9 @@ function Invoke-GitCommitUtf8([string]$CommitMessage) {
     try {
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($tmpFile, $CommitMessage, $utf8NoBom)
-        git commit -F $tmpFile
-        return $LASTEXITCODE
+        git commit -F $tmpFile | Out-Host
+        $exitCode = $LASTEXITCODE
+        return [int]$exitCode
     } finally {
         if (Test-Path $tmpFile) {
             Remove-Item -Path $tmpFile -Force -ErrorAction SilentlyContinue
@@ -304,6 +306,250 @@ try {
 
         Write-Host ''
         Write-Info 'Tiếp theo: mở Antigravity App và nhắn -> "Nhận ca trên nhánh dev"'
+        exit 0
+    }
+
+    if ($Action -eq 'sync') {
+        $branchRaw = git rev-parse --abbrev-ref HEAD 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $branchRaw) {
+            Write-Err '[LỖI] Không xác định được nhánh Git hiện tại.'
+            exit 1
+        }
+        $branch = ($branchRaw -as [string]).Trim()
+        Write-Info "Nhánh   : $branch"
+        Write-Host '============================================================'
+
+        $changes = @(Get-PorcelainChanges)
+        if ($branch -ne 'dev') {
+            if ($changes.Count -gt 0) {
+                Write-Err "[CHẶN AN TOÀN] Đang ở nhánh '$branch' và có thay đổi chưa commit:"
+                git -c core.quotepath=false status -s
+                Write-Host ''
+                Write-Warn "Script sẽ KHÔNG tự chuyển nhánh hoặc commit file trên '$branch' (đặc biệt để bảo vệ main/master)."
+                Write-Host 'Cách xử lý: mở Antigravity App và nhắn:'
+                Write-Host '  "Chuyển các thay đổi hiện tại sang nhánh dev an toàn giúp tôi"'
+                exit 1
+            }
+
+            Write-Info "Đang ở nhánh '$branch' (thư mục sạch). Đang kiểm tra nhánh 'dev' trên GitHub..."
+            git fetch origin
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err '[LỖI] Không thể kết nối GitHub (git fetch thất bại).'
+                exit 1
+            }
+
+            git show-ref --verify --quiet refs/remotes/origin/dev
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "[LỖI] Không tìm thấy nhánh 'origin/dev' trên GitHub."
+                exit 1
+            }
+
+            git show-ref --verify --quiet refs/heads/dev
+            if ($LASTEXITCODE -ne 0) {
+                Write-Info "Lần đầu sử dụng: đang tạo nhánh 'dev' từ 'origin/dev'..."
+                git checkout -b dev origin/dev
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Err "[LỖI] Không thể tạo nhánh 'dev'."
+                    exit 1
+                }
+            } else {
+                Write-Info "Đang chuyển từ nhánh '$branch' sang nhánh 'dev'..."
+                git checkout dev
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Err "[LỖI] Không thể chuyển sang nhánh 'dev'."
+                    exit 1
+                }
+            }
+            $branch = 'dev'
+        }
+
+        Write-Info 'Đang kiểm tra trạng thái nhánh dev trên GitHub (git fetch origin dev)...'
+        git fetch origin dev 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err '[LỖI] Không thể kết nối GitHub (git fetch origin dev thất bại). Kiểm tra mạng hoặc đăng nhập GitHub.'
+            exit 1
+        }
+
+        git show-ref --verify --quiet refs/remotes/origin/dev
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "[LỖI] Không tìm thấy nhánh 'origin/dev' trên GitHub."
+            exit 1
+        }
+
+        $changes = @(Get-PorcelainChanges)
+        $behindStr = (git rev-list --count HEAD..origin/dev 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err '[LỖI] Không thể so sánh số commit phía sau origin/dev.'
+            exit 1
+        }
+        $aheadStr = (git rev-list --count origin/dev..HEAD 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err '[LỖI] Không thể so sánh số commit phía trước origin/dev.'
+            exit 1
+        }
+        $behind = 0
+        $ahead = 0
+        [void][int]::TryParse(($behindStr -as [string]).Trim(), [ref]$behind)
+        [void][int]::TryParse(($aheadStr -as [string]).Trim(), [ref]$ahead)
+
+        $hasLocalWork = ($changes.Count -gt 0 -or $ahead -gt 0)
+        $hasRemoteWork = ($behind -gt 0)
+
+        Write-Host "Trạng thái: sửa chưa commit = $($changes.Count) | commit chờ đẩy = $ahead | commit mới trên GitHub = $behind"
+        Write-Host ''
+
+        # Trường hợp 4: Cả 2 bên đều có thay đổi -> dừng an toàn
+        if ($hasLocalWork -and $hasRemoteWork) {
+            Write-Err '[DỪNG AN TOÀN] Cả laptop lẫn GitHub (bản Web) đều có thay đổi mới trên nhánh dev!'
+            Write-Warn 'Script không tự ghi đè hoặc gộp để tránh xung đột/mất code.'
+            Write-Host ''
+            Write-Info "Commit mới trên GitHub ($behind):"
+            git log --oneline HEAD..origin/dev
+            if ($ahead -gt 0) {
+                Write-Host ''
+                Write-Info "Commit chờ đẩy trên máy ($ahead):"
+                git log --oneline origin/dev..HEAD
+            }
+            if ($changes.Count -gt 0) {
+                Write-Host ''
+                Write-Info 'File sửa chưa commit trên máy:'
+                git -c core.quotepath=false status -s
+            }
+            Write-Host ''
+            Write-Warn 'Cách xử lý: mở Antigravity App và nhắn:'
+            Write-Host '  "Kiểm tra xung đột và chạy git pull --rebase origin dev an toàn giúp tôi"'
+            exit 1
+        }
+
+        # Trường hợp 3: Hai bên đã khớp hoàn toàn
+        if (-not $hasLocalWork -and -not $hasRemoteWork) {
+            Write-Ok "[OK] Nhánh 'dev' trên máy và trên GitHub đã đồng bộ sẵn, không có thay đổi mới."
+            Write-Host 'Commit mới nhất:'
+            git log -n 1 --oneline
+            exit 0
+        }
+
+        # Trường hợp 1: Chỉ GitHub có code mới, máy sạch -> tự kéo về
+        if (-not $hasLocalWork -and $hasRemoteWork) {
+            Write-Info "Phát hiện $behind commit mới trên GitHub (máy không có thay đổi dở). Đang kéo về..."
+            git pull --ff-only origin dev
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "[CẢNH BÁO] Không thể tự kéo nhanh (fast-forward) từ origin/dev."
+                Write-Warn 'Hãy mở Antigravity App và nhắn: "Chạy git pull --rebase origin dev và xử lý xung đột an toàn giúp tôi".'
+                exit 1
+            }
+
+            Write-Host ''
+            Write-Ok "[THÀNH CÔNG] Đã kéo $behind commit mới nhất về nhánh 'dev'!"
+            Write-Host ''
+            Write-Info '5 commit gần nhất trên nhánh dev:'
+            git log -n 5 --oneline
+
+            $handoffFile = Join-Path $repoRoot 'HANDOFF.md'
+            if (Test-Path $handoffFile) {
+                Write-Host ''
+                Write-Info '--- Nội dung HANDOFF.md ---'
+                Get-Content -Path $handoffFile -Encoding UTF8
+                Write-Info '---------------------------'
+            }
+
+            Write-Host ''
+            Write-Info 'Tiếp theo: mở Antigravity App và nhắn -> "Nhận ca trên nhánh dev"'
+            exit 0
+        }
+
+        # Trường hợp 2: Chỉ laptop có thay đổi -> xác nhận Y/N rồi đẩy lên
+        $branchCheckRaw = git rev-parse --abbrev-ref HEAD 2>$null
+        $branchCheck = if ($branchCheckRaw) { ($branchCheckRaw -as [string]).Trim() } else { '' }
+        if ($branchCheck -ne 'dev') {
+            Write-Err "[CHẶN AN TOÀN] Nhánh hiện tại không phải 'dev' ('$branchCheck'). Đã dừng trước khi đẩy."
+            exit 1
+        }
+
+        Write-Info 'Phát hiện thay đổi mới chỉ có trên laptop (GitHub chưa đổi):'
+        if ($changes.Count -gt 0) {
+            Write-Host ''
+            Write-Info 'File sửa chưa commit:'
+            git -c core.quotepath=false status -s
+        }
+        if ($ahead -gt 0) {
+            Write-Host ''
+            Write-Info "Commit chờ đẩy ($ahead):"
+            git log --oneline origin/dev..HEAD
+        }
+        Write-Host ''
+        Write-Warn '[LƯU Ý BẢO MẬT] Repo đang Public - KHÔNG đẩy mật khẩu, API key, token hay thông tin nhạy cảm!'
+
+        if (-not $NonInteractive) {
+            $confirmInput = Read-Host "Xác nhận đẩy các thay đổi trên lên nhánh 'dev' (GitHub Public)? Nhập Y để đẩy, hoặc bấm N / Enter để hủy"
+            if ($null -eq $confirmInput -or $confirmInput.Trim() -notmatch '^(?i)y(es)?$') {
+                Write-Warn 'Đã hủy đẩy lên GitHub. Không có gì thay đổi.'
+                exit 0
+            }
+        } elseif (-not $ConfirmPush) {
+            Write-Warn 'Đã hủy đẩy lên GitHub (chế độ không tương tác thiếu cờ -ConfirmPush). Không có gì thay đổi.'
+            exit 1
+        }
+
+        if ($changes.Count -gt 0) {
+            $commitMsg = $Message.Trim()
+            if (-not $commitMsg -and -not $NonInteractive) {
+                $userInput = Read-Host 'Nhập ghi chú bàn giao ngắn (bấm Enter để dùng mặc định)'
+                if ($null -ne $userInput) {
+                    $commitMsg = $userInput.Trim()
+                }
+            }
+            if (-not $commitMsg) {
+                $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm'
+                $commitMsg = "WIP handoff $timestamp (laptop)"
+            }
+
+            Write-Info 'Đang gom file thay đổi (git add -A)...'
+            git add -A
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err '[LỖI] git add thất bại.'
+                exit 1
+            }
+
+            $stagedFiles = @(git -c core.quotepath=false diff --cached --name-only | Where-Object { $_ -and $_.Trim() -ne '' })
+            $blocked = @()
+            foreach ($file in $stagedFiles) {
+                if (Test-ForbiddenFile $file) {
+                    $blocked += $file
+                }
+            }
+            if ($blocked.Count -gt 0) {
+                git reset | Out-Null
+                Write-Err '[CHẶN BẢO MẬT] Phát hiện file nhạy cảm không được phép đẩy lên GitHub:'
+                foreach ($b in $blocked) {
+                    Write-Err "  - $b"
+                }
+                Write-Warn 'Đã hủy gom file (git reset). Hãy kiểm tra .gitignore hoặc xóa file nhạy cảm trước khi đẩy.'
+                exit 1
+            }
+
+            Write-Info "Đang tạo commit: $commitMsg"
+            $commitExit = Invoke-GitCommitUtf8 $commitMsg
+            if ($commitExit -ne 0) {
+                Write-Err '[LỖI] git commit thất bại. Kiểm tra cấu hình git user.name và user.email.'
+                exit 1
+            }
+        }
+
+        Write-Info 'Đang đẩy lên GitHub (git push -u origin dev)...'
+        git push -u origin dev
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err '[LỖI] Đẩy code lên GitHub thất bại.'
+            Write-Warn 'Kiểm tra kết nối mạng hoặc đăng nhập GitHub tài khoản antinpharma.'
+            exit 1
+        }
+
+        Write-Host ''
+        Write-Ok "[THÀNH CÔNG] Đã đẩy nhánh 'dev' lên GitHub!"
+        Write-Host 'Commit mới nhất:'
+        git log -n 1 --oneline
+        Write-Host ''
+        Write-Info 'Tiếp theo: sang Antigravity Web và nhắn -> "Nhận ca trên nhánh dev"'
         exit 0
     }
 } finally {
