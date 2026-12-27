@@ -26,6 +26,7 @@ jobs:
         with:
           repository: antinpharma/thuocre-website
           ref: main
+          ssh-key: ${{ secrets.THUOCRE_DEPLOY_SSH_KEY }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -53,6 +54,17 @@ jobs:
           GOOGLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           PRICE_SYNC_KEY: ${{ secrets.PRICE_SYNC_KEY }}
         run: node scripts/sync-prices.mjs
+
+      - name: Commit and push updated catalogue & status to antinpharma/thuocre-website
+        run: |
+          git diff --check
+          if [ -n "$(git status --porcelain -- catalogue.js index.html images/sheet data/catalogue-status.json)" ]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- catalogue.js index.html images/sheet data/catalogue-status.json
+            git commit -m "Sync thuocre.vn CopyofLan prices and Da Nang stock"
+            git push origin HEAD:main
+          fi
 
       - name: Build and deploy thuocre-website to Cloudflare Workers
         env:
