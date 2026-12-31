@@ -1,6 +1,6 @@
-import { readFile, writeFile, mkdir, access } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, access, rename, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 
 export function imageSources(values) {
@@ -41,18 +41,40 @@ export async function syncImages(root, products, values, fetchImpl = fetch) {
   let manifestChanged = false;
   const jobs = updated.filter(p => sources.has(String(p.productId)));
   const imagePath = value => /^images\/sheet\/[a-f0-9]{32}\.(jpg|png|webp|gif|avif)$/.test(value || '');
+  const writtenFiles = new Set();
+  const pendingWrites = new Map();
+  async function writeContentAddressed(relPath, bytes) {
+    if (writtenFiles.has(relPath)) return;
+    if (pendingWrites.has(relPath)) return pendingWrites.get(relPath);
+    const fullPath = resolve(root, relPath);
+    const tmpPath = `${fullPath}.${randomBytes(8).toString('hex')}.tmp`;
+    const task = (async () => {
+      try {
+        await writeFile(tmpPath, bytes);
+        await rename(tmpPath, fullPath);
+        writtenFiles.add(relPath);
+      } catch (error) {
+        await unlink(tmpPath).catch(() => {});
+        throw error;
+      } finally {
+        pendingWrites.delete(relPath);
+      }
+    })();
+    pendingWrites.set(relPath, task);
+    return task;
+  }
   async function saveVariant(input, size) {
     const bytes = await sharp(input, {limitInputPixels:40000000}).rotate()
       .resize(size,size,{fit:'inside',withoutEnlargement:true}).webp({quality:82}).toBuffer();
     const path = `images/sheet/${createHash('sha256').update(bytes).digest('hex').slice(0,32)}.webp`;
-    await writeFile(resolve(root,path),bytes);
+    await writeContentAddressed(path, bytes);
     return path;
   }
-  async function withThumbnails(entry) {
+  async function withThumbnails(entry, sourceBytes = null) {
     if(entry.thumbnails===1 && imagePath(entry.imageThumb) && imagePath(entry.imageRetina)) {
       try { await Promise.all([entry.imageThumb,entry.imageRetina].map(path=>access(resolve(root,path)))); return entry; } catch {}
     }
-    const input = await readFile(resolve(root,entry.image));
+    const input = sourceBytes ?? await readFile(resolve(root,entry.image));
     const [imageThumb,imageRetina] = await Promise.all([saveVariant(input,320),saveVariant(input,640)]);
     manifestChanged = true;
     return {...entry,imageThumb,imageRetina,thumbnails:1};
@@ -65,8 +87,8 @@ export async function syncImages(root, products, values, fetchImpl = fetch) {
     const bytes = await sharp(input, {limitInputPixels:40000000}).rotate().resize(1000,1000,{fit:'inside',withoutEnlargement:true}).webp({quality:85}).toBuffer();
     const hash = createHash('sha256').update(bytes).digest('hex').slice(0,32);
     const image = `images/sheet/${hash}.webp`;
-    await writeFile(resolve(root, image), bytes);
-    const entry = await withThumbnails({source,image,optimized:1});
+    await writeContentAddressed(image, bytes);
+    const entry = await withThumbnails({source,image,optimized:1}, bytes);
     manifest[id] = entry; downloaded++; manifestChanged = true;
     return entry;
   }

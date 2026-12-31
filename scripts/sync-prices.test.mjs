@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -478,6 +478,48 @@ test('syncImages allows Seller Center media host URLs and still rejects arbitrar
     assert.equal(res.products.find(p => p.productId === '9999').image, 'images/old.png');
     assert.equal(res.failures.length, 1);
     assert.equal(res.failures[0].productId, '9999');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('syncImages handles concurrent identical image downloads and cached thumbnail reads without file races', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'antin-img-race-'));
+  try {
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const fakeFetch = async () => new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png' } });
+    // Seed one product without thumbnails so its cached read races with fresh concurrent writes of the same hash.
+    const seedValues = [[], ['product_id', 'sales_region_code', 'link ảnh URL'], ['3000', 'MIENNAM', 'https://cdn-gcs.thuocsi.vn/shared-0.png']];
+    const seeded = await syncImages(dir, [{ productId: '3000', name: 'Seed', image: '' }], seedValues, fakeFetch);
+    assert.equal(seeded.downloaded, 1);
+    const manifestPath = join(dir, 'images/sheet/manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    delete manifest['3000'].thumbnails;
+    delete manifest['3000'].imageThumb;
+    delete manifest['3000'].imageRetina;
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+
+    const count = 12;
+    const values = [[], ['product_id', 'sales_region_code', 'link ảnh URL'], ['3000', 'MIENNAM', 'https://cdn-gcs.thuocsi.vn/shared-0.png']];
+    const prods = [{ productId: '3000', name: 'Seed', image: '' }];
+    for (let i = 1; i <= count; i++) {
+      const id = String(3000 + i);
+      values.push([id, 'MIENNAM', `https://cdn-gcs.thuocsi.vn/shared-${i}.png`]);
+      prods.push({ productId: id, name: `Shared ${i}`, image: '' });
+    }
+    const res = await syncImages(dir, prods, values, fakeFetch);
+    assert.deepEqual(res.failures, []);
+    assert.equal(res.downloaded, count);
+    for (const p of res.products) {
+      assert.match(p.image, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
+      assert.match(p.imageThumb, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
+      assert.match(p.imageRetina, /^images\/sheet\/[a-f0-9]{32}\.webp$/);
+    }
+    const files = await readdir(join(dir, 'images/sheet'));
+    assert.equal(files.some(name => name.endsWith('.tmp')), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
