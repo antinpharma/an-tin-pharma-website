@@ -30,7 +30,7 @@
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="preload" href="style.css?v=20261225-b2b-account-1" as="style">
   <link rel="preload" href="catalogue.js?v=c6b8a07a51f3" as="script">
-  <link rel="preload" href="app.js?v=20261225-b2b-account-1" as="script">
+  <link rel="preload" href="app.js?v=20270102-scroll-top-1" as="script">
   <link rel="preload" href="https://api.antinpharma.vn/catalog/overlay" as="fetch" crossorigin>
   <link rel="stylesheet" href="style.css?v=20261225-b2b-account-1">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"An Tín Pharma","url":"https://antinpharma.vn/","logo":"https://antinpharma.vn/logo.svg","sameAs":["https://www.facebook.com/profile.php?id=61594629503087","https://zalo.me/4421242006656427924"]}</script>
@@ -57,18 +57,18 @@
         </span>
       </div>
       <div class="top-bar-right">
-        <a href="#about">Giới thiệu</a>
+        <button type="button" class="top-bar-btn" data-scroll-target="aboutSection">Giới thiệu</button>
         <span class="top-bar-sep" aria-hidden="true">|</span>
         <button type="button" class="top-bar-btn" data-open-feedback>Báo lỗi / Góp ý</button>
         <span class="top-bar-sep" aria-hidden="true">|</span>
-        <a href="#contact">Liên hệ</a>
+        <button type="button" class="top-bar-btn" data-scroll-target="contactSection">Liên hệ</button>
       </div>
     </div>
   </div>
 
   <div class="header-main">
     <div class="wrap nav">
-      <a class="logo" href="#top" aria-label="An Tín Pharma" data-reset-catalog>
+      <a class="logo" href="./" aria-label="An Tín Pharma" data-reset-catalog data-scroll-top>
         <span class="logo-mark"><img src="logo.svg" alt="Logo An Tín Pharma" width="38" height="38" decoding="async"></span>
         <div class="brand"><strong>An Tín Pharma</strong><span>An Tâm · Uy Tín · Minh Bạch</span></div>
       </a>
@@ -214,7 +214,7 @@
     </section>
 
     <nav class="breadcrumb" aria-label="Đường dẫn trang">
-      <button type="button" class="crumb-link" data-reset-catalog>
+      <button type="button" class="crumb-link" data-reset-catalog data-scroll-top>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
         <span>Trang chủ</span>
       </button>
@@ -370,7 +370,7 @@
       </div>
     </div>
 
-    <section class="trust-strip" id="about" aria-labelledby="aboutTitle">
+    <section class="trust-strip" id="aboutSection" aria-labelledby="aboutTitle">
       <div class="trust-strip-head">
         <h2 id="aboutTitle">Đồng hành cùng nhà thuốc &amp; khách hàng</h2>
         <p>Danh mục dược phẩm công khai của An Tín Pharma — dễ tra cứu, dễ so sánh hoạt chất và đặt hàng thuận tiện.</p>
@@ -403,7 +403,7 @@
   </section>
 </main>
 
-<footer class="footer" id="contact">
+<footer class="footer" id="contactSection">
   <div class="wrap footer-grid">
     <div class="footer-col footer-col-brand">
       <div class="footer-brand">
@@ -1145,8 +1145,8 @@
 <script src="catalogue.js?v=c6b8a07a51f3" defer></script>
 <script src="product-groups.js?v=20261220-perf-2" defer></script>
 <script src="product-departments.js?v=20261220-perf-2" defer></script>
-<script src="accounts.js?v=20261225-b2b-account-2" defer></script>
+<script src="accounts.js?v=20270102-scroll-top-1" defer></script>
 <script src="customer-tools.js?v=20261220-sec-1" defer></script>
-<script src="app.js?v=20261225-b2b-account-1" defer></script>
+<script src="app.js?v=20270102-scroll-top-1" defer></script>
 </body>
 </html>

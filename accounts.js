@@ -841,6 +841,14 @@
   });
 
   dialog.addEventListener('click',e=>{
+    const stepLink=e.target.closest('.b2b-step-pills a[href^="#"]');
+    if(stepLink){
+      e.preventDefault();
+      const targetId=stepLink.getAttribute('href').slice(1);
+      const targetEl=targetId?document.getElementById(targetId):null;
+      if(targetEl)targetEl.scrollIntoView({behavior:'smooth',block:'start'});
+      return;
+    }
     const prevBtn=e.target.closest('[data-doc-preview]');
     if(prevBtn){
       const [scope,slot,idxStr]=prevBtn.dataset.docPreview.split(':');

@@ -1,3 +1,46 @@
+if('scrollRestoration' in history){
+  try{ history.scrollRestoration='manual'; }catch{}
+}
+function clearUrlHash(){
+  if(location.hash && history.replaceState){
+    try{ history.replaceState(null,'',location.pathname+location.search); }catch{}
+  }
+}
+let userHasScrolled=false;
+function markUserScrolled(){ userHasScrolled=true; }
+for(const evt of ['wheel','touchstart','pointerdown']){
+  window.addEventListener(evt,markUserScrolled,{once:true,passive:true});
+}
+window.addEventListener('keydown',event=>{
+  if(['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(event.key)){
+    userHasScrolled=true;
+  }
+},{passive:true});
+function scrollPageToTop(){
+  window.scrollTo({top:0,left:0,behavior:'instant'});
+}
+clearUrlHash();
+scrollPageToTop();
+requestAnimationFrame(()=>{ if(!userHasScrolled) scrollPageToTop(); });
+window.addEventListener('load',()=>{
+  if(!userHasScrolled){
+    clearUrlHash();
+    scrollPageToTop();
+  }
+},{once:true});
+window.addEventListener('pageshow',event=>{
+  if(!event.persisted && !userHasScrolled){
+    clearUrlHash();
+    scrollPageToTop();
+  }
+});
+window.addEventListener('hashchange',()=>{
+  if(['#contact','#about','#top','#products'].includes(location.hash.toLowerCase())){
+    clearUrlHash();
+    scrollPageToTop();
+  }
+});
+
 const CONFIG = window.ANTIN_CONFIG || {};
 
 const FALLBACK_PRODUCTS = (Array.isArray(window.ANTIN_PRODUCTS) && window.ANTIN_PRODUCTS.length)
@@ -1461,8 +1504,10 @@ loadMoreProducts.addEventListener('click',()=>{
     if(card){card.tabIndex=-1;card.focus({preventScroll:true});}
   }
 });
+let suppressInfiniteScrollUntil=0;
 if('IntersectionObserver' in window){
   new IntersectionObserver(entries=>{
+    if(Date.now()<suppressInfiniteScrollUntil)return;
     if(entries.some(entry=>entry.isIntersecting)&&!loadMoreProducts.hidden)appendProducts();
   },{rootMargin:'600px 0px'}).observe(loadMoreProducts);
 }
@@ -1780,7 +1825,7 @@ document.addEventListener('keydown',event=>{
   }
 });
 
-function resetAllFilters({focusSearch=false,scroll=true}={}){
+function resetAllFilters({focusSearch=false,scroll=true,scrollTop=false}={}){
   activeGroup='all';activeDepartment='all';activeCategory='Tất cả';activeBrand='all';activeWarehouse='all';
   inStockOnly=false;savedOnly=false;brandSearchQuery='';
   document.getElementById('searchInput').value='';
@@ -1789,9 +1834,11 @@ function resetAllFilters({focusSearch=false,scroll=true}={}){
   hideSearchSuggest();
   closeFilterMenu();
   closeMobileNav();
+  clearUrlHash();
   renderCategories();renderProducts();
   if(focusSearch) document.getElementById('searchInput').focus({preventScroll:true});
-  if(scroll) revealSearchResults();
+  if(scrollTop) scrollPageToTop();
+  else if(scroll) revealSearchResults();
 }
 
 document.querySelectorAll('[data-group-options], [data-department-options]').forEach(element=>element.addEventListener('click',event=>{
@@ -1844,6 +1891,16 @@ function revealSearchResults(){
   const target=document.querySelector('.catalogue-results');
   if(!target) return;
   window.scrollTo({top:Math.max(0,target.getBoundingClientRect().top+window.scrollY-headerHeight-14),behavior:'instant'});
+}
+function scrollToSection(sectionId){
+  const target=document.getElementById(sectionId);
+  if(!target) return;
+  closeFilterMenu();
+  closeMobileNav();
+  suppressInfiniteScrollUntil=Date.now()+1500;
+  const headerHeight=updateHeaderHeight();
+  const top=Math.max(0,target.getBoundingClientRect().top+window.scrollY-headerHeight-12);
+  window.scrollTo({top,behavior:'smooth'});
 }
 
 document.getElementById('searchInput').addEventListener('input',event=>{
@@ -1944,9 +2001,13 @@ document.addEventListener('click',event=>{
     window.AntinAccount?.open(target.dataset.mobileAuth);
     return;
   }
+  if(target.dataset.scrollTarget){
+    scrollToSection(target.dataset.scrollTarget);
+    return;
+  }
   if(target.hasAttribute('data-reset-catalog')){
     if(target.tagName==='A') event.preventDefault();
-    resetAllFilters();
+    resetAllFilters({scrollTop:target.hasAttribute('data-scroll-top')});
     return;
   }
   if(target.dataset.footerCat){
