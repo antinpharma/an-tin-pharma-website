@@ -330,6 +330,20 @@ function defaultShippingFromUser(user){
   }];
 }
 
+export function normalizeReferral(body){
+  const src=body?.referral&&typeof body.referral==='object'&&!Array.isArray(body.referral)?body.referral:null;
+  const rawCode=clean(src?.referCode??body?.referCode??'').toUpperCase();
+  if(!rawCode||!/^[A-Z0-9_-]{4,32}$/.test(rawCode))return null;
+  return {
+    referCode:rawCode,
+    utmSource:clean(src?.utmSource??body?.utmSource??'').slice(0,80),
+    utmMedium:clean(src?.utmMedium??body?.utmMedium??'').slice(0,80),
+    utmCampaign:clean(src?.utmCampaign??body?.utmCampaign??'').slice(0,80),
+    utmTerm:clean(src?.utmTerm??body?.utmTerm??'').slice(0,40),
+    registeredAt:new Date().toISOString(),
+  };
+}
+
 const publicProfile=user=>({
   id:user.id,
   phone:user.phone,
@@ -337,6 +351,7 @@ const publicProfile=user=>({
   ...user.profile,
   shippingAddresses:defaultShippingFromUser(user),
   ...(user.admin?.reviewStatus?{reviewStatus:user.admin.reviewStatus}:{}),
+  ...(user.referral?.referCode?{referCode:user.referral.referCode}:{}),
 });
 
 const normalizeSourceSite=raw=>{
@@ -351,6 +366,7 @@ const adminCustomerView=user=>({
   sourceSite:user.sourceSite||'antinpharma.vn',
   lastLoginSite:user.lastLoginSite||user.sourceSite||'antinpharma.vn',
   createdAt:user.createdAt?new Date(user.createdAt).toISOString():null,
+  ...(user.referral?{referral:user.referral}:{}),
   profile:{
     ...(user.profile||{}),
     shippingAddresses:defaultShippingFromUser(user),
@@ -464,7 +480,7 @@ export class CustomerAccounts{
     const path=new URL(request.url).pathname,body=await request.json(),storage=this.state.storage;
     const client=request.headers.get('X-Client-Key')||'unknown';
     if(path==='/internal/admin/customers/list'){
-      const limit=Math.min(500,Math.max(1,Number.parseInt(body?.limit,10)||300));
+      const limit=Math.min(2000,Math.max(1,Number.parseInt(body?.limit,10)||300));
       const customers=[];
       let startAfter;
       do{
@@ -606,7 +622,8 @@ export class CustomerAccounts{
         ]);
         if(existingPhone)throw new AccountError('Không thể đăng ký số điện thoại này. Hãy thử đăng nhập hoặc bấm Quên mật khẩu.',409);
         if(existingEmail)throw new AccountError('Email này đã được dùng cho tài khoản khác. Hãy thử đăng nhập hoặc dùng email khác.',409);
-        const user={id:crypto.randomUUID(),phone,...(email?{email}:{}),...(sourceSite!=='antinpharma.vn'?{sourceSite,lastLoginSite:sourceSite}:{}),profile,password:passwordRecord(body.password),createdAt:Date.now(),sessions:[]};
+        const referral=normalizeReferral(body);
+        const user={id:crypto.randomUUID(),phone,...(email?{email}:{}),...(sourceSite!=='antinpharma.vn'?{sourceSite,lastLoginSite:sourceSite}:{}),...(referral?{referral}:{}),profile,password:passwordRecord(body.password),createdAt:Date.now(),sessions:[]};
         // Serialize uniqueness check + writes in the Durable Object.
         await Promise.all([
           storage.put('user:'+user.id,user),

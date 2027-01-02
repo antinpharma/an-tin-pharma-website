@@ -674,6 +674,7 @@
       <div class="b2b-intro-banner">
         <strong>Đăng ký mua hàng dược phẩm (B2B)</strong>
         <p>Vui lòng cung cấp đầy đủ 4 nhóm thông tin theo quy định phân phối dược phẩm: <b>1. Thông tin doanh nghiệp</b>, <b>2. Thông tin xuất hoá đơn</b>, <b>3. Thông tin tài khoản</b>, <b>4. Thông tin giao hàng</b>.</p>
+        <div id="registerReferralBanner" class="b2b-badge-green" style="margin-top:8px;display:inline-flex" hidden></div>
         <div class="b2b-step-pills" aria-label="Các mục đăng ký">
           <a href="#regSec1">1. Doanh nghiệp</a>
           <a href="#regSec2">2. Xuất hoá đơn</a>
@@ -849,6 +850,10 @@
           <div class="b2b-field">
             <label for="registerConfirm">Nhập lại mật khẩu <span class="req">*</span></label>
             <input id="registerConfirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Nhập lại mật khẩu">
+          </div>
+          <div class="b2b-field b2b-span-2">
+            <label for="registerReferCode">Mã giới thiệu <small>(không bắt buộc — tự động điền khi mở link / quét QR)</small></label>
+            <input id="registerReferCode" name="referCode" type="text" maxlength="32" placeholder="Nhập mã giới thiệu (nếu có)">
           </div>
         </div>
         <label class="check-label"><input type="checkbox" data-show-password="registerForm"> Hiện mật khẩu</label>
@@ -1193,7 +1198,7 @@
 <script src="catalogue.js?v=c6b8a07a51f3" defer></script>
 <script src="product-groups.js?v=20261220-perf-2" defer></script>
 <script src="product-departments.js?v=20261220-perf-2" defer></script>
-<script src="accounts.js?v=20270102-scroll-top-1" defer></script>
+<script src="accounts.js?v=20270102-affiliate-1" defer></script>
 <script src="customer-tools.js?v=20261220-sec-1" defer></script>
 <script src="app.js?v=20270102-chatbot-1" defer></script>
 <script src="chatbot-engine.js?v=20270102-chatbot-1" defer></script>

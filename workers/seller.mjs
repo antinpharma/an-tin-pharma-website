@@ -282,6 +282,322 @@ function sanitizeHttpsLink(raw) {
 }
 
 const DEFAULT_BANNER_INTERVAL_SEC = 5;
+const AFFILIATE_FIRST_ORDER_BONUS = 100000;
+const AFFILIATE_REVENUE_RATE = 0.001;
+const AFFILIATE_MONTHLY_REV_CAP = 20000000;
+const AFFILIATE_WINDOW_MONTHS = 6;
+const AFFILIATE_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const VALID_ORDER_FULFILLMENT = new Set(['pending', 'processing', 'completed', 'cancelled']);
+
+function generateAffiliateCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let suffix = '';
+  for (let i = 0; i < bytes.length; i++) {
+    suffix += AFFILIATE_CODE_CHARS[bytes[i] % AFFILIATE_CODE_CHARS.length];
+  }
+  return 'AT' + suffix;
+}
+
+function getVnDateParts(input = Date.now()) {
+  const ts = typeof input === 'number' ? input : Date.parse(String(input || ''));
+  const safeTs = Number.isFinite(ts) ? ts : Date.now();
+  const vn = new Date(safeTs + 7 * HOUR);
+  return {
+    year: vn.getUTCFullYear(),
+    month: vn.getUTCMonth() + 1,
+    day: vn.getUTCDate(),
+    hour: vn.getUTCHours(),
+    minute: vn.getUTCMinutes(),
+  };
+}
+
+function getVnMonthKey(input = Date.now()) {
+  const {year, month} = getVnDateParts(input);
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function formatMonthLabel(monthKey) {
+  const m = String(monthKey || '').match(/^(\d{4})-(\d{2})$/);
+  return m ? `${m[2]}/${m[1]}` : String(monthKey || '');
+}
+
+function addMonths(monthKey, delta) {
+  const m = String(monthKey || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey;
+  const total = Number(m[1]) * 12 + (Number(m[2]) - 1) + delta;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function formatVnDateTime(input = Date.now()) {
+  const {year, month, day, hour, minute} = getVnDateParts(input);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(hour)}:${p(minute)} ${p(day)}/${p(month)}/${year}`;
+}
+
+function computeOrderNetGmv(order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  let gross = 0;
+  for (const it of items) {
+    const qty = Number(it?.quantity);
+    const price = Number(it?.price);
+    if (Number.isFinite(qty) && qty > 0 && Number.isFinite(price) && price > 0) {
+      gross += qty * price;
+    }
+  }
+  const discount = Number.isFinite(Number(order?.discountVnd)) && Number(order.discountVnd) > 0
+    ? Math.round(Number(order.discountVnd))
+    : 0;
+  return Math.max(0, Math.round(gross - discount));
+}
+
+export async function getOrCreateAffiliateConfig(storage, state = null) {
+  const existing = await storage.get('seller:affiliate:config');
+  if (existing?.referCode && /^[A-Z0-9_-]{4,32}$/.test(existing.referCode)) {
+    return {
+      referCode: existing.referCode,
+      previousCodes: Array.isArray(existing.previousCodes) ? existing.previousCodes : [],
+      active: existing.active !== false,
+      firstOrderBonus: Number.isInteger(existing.firstOrderBonus) ? existing.firstOrderBonus : AFFILIATE_FIRST_ORDER_BONUS,
+      revenueRate: Number.isFinite(existing.revenueRate) ? existing.revenueRate : AFFILIATE_REVENUE_RATE,
+      monthlyRevenueCap: Number.isInteger(existing.monthlyRevenueCap) ? existing.monthlyRevenueCap : AFFILIATE_MONTHLY_REV_CAP,
+      windowMonths: Number.isInteger(existing.windowMonths) ? existing.windowMonths : AFFILIATE_WINDOW_MONTHS,
+      createdAt: existing.createdAt || new Date().toISOString(),
+    };
+  }
+  const create = async () => {
+    const again = await storage.get('seller:affiliate:config');
+    if (again?.referCode && /^[A-Z0-9_-]{4,32}$/.test(again.referCode)) return again;
+    const next = {
+      referCode: generateAffiliateCode(),
+      previousCodes: [],
+      active: true,
+      firstOrderBonus: AFFILIATE_FIRST_ORDER_BONUS,
+      revenueRate: AFFILIATE_REVENUE_RATE,
+      monthlyRevenueCap: AFFILIATE_MONTHLY_REV_CAP,
+      windowMonths: AFFILIATE_WINDOW_MONTHS,
+      createdAt: new Date().toISOString(),
+    };
+    await storage.put('seller:affiliate:config', next);
+    return next;
+  };
+  return typeof state?.blockConcurrencyWhile === 'function'
+    ? await state.blockConcurrencyWhile(create)
+    : await create();
+}
+
+export function computeAffiliateReport({
+  config,
+  customers = [],
+  orders = [],
+  now = Date.now(),
+  storefrontUrl = 'https://antinpharma.vn',
+} = {}) {
+  const referCode = String(config?.referCode || '').trim().toUpperCase();
+  const firstOrderBonus = Number.isInteger(config?.firstOrderBonus) ? config.firstOrderBonus : AFFILIATE_FIRST_ORDER_BONUS;
+  const revenueRate = Number.isFinite(config?.revenueRate) ? config.revenueRate : AFFILIATE_REVENUE_RATE;
+  const monthlyRevenueCap = Number.isInteger(config?.monthlyRevenueCap) ? config.monthlyRevenueCap : AFFILIATE_MONTHLY_REV_CAP;
+  const windowMonths = Number.isInteger(config?.windowMonths) && config.windowMonths > 0 ? config.windowMonths : AFFILIATE_WINDOW_MONTHS;
+
+  const currentMonth = getVnMonthKey(now);
+  const currentMonthLabel = formatMonthLabel(currentMonth);
+  const utmTerm = currentMonth.replace('-', '');
+  const baseUrl = String(storefrontUrl || 'https://antinpharma.vn').replace(/\/+$/, '');
+  const referralLink = `${baseUrl}/?referCode=${encodeURIComponent(referCode)}&utm_source=seller_center&utm_medium=referral_link&utm_campaign=seller_affiliate&utm_term=${utmTerm}`;
+
+  const allowedCodes = new Set(
+    [referCode, ...(Array.isArray(config?.previousCodes) ? config.previousCodes : [])]
+      .map(c => String(c || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const completedByAccount = new Map();
+  for (const ord of Array.isArray(orders) ? orders : []) {
+    if (!ord || ord.fulfillmentStatus !== 'completed' || !ord.accountId) continue;
+    if (!completedByAccount.has(ord.accountId)) completedByAccount.set(ord.accountId, []);
+    completedByAccount.get(ord.accountId).push(ord);
+  }
+  for (const list of completedByAccount.values()) {
+    list.sort((a, b) => String(a.completedAt || a.createdAt || '').localeCompare(String(b.completedAt || b.createdAt || '')));
+  }
+
+  const monthBuckets = new Map();
+  const ensureBucket = monthKey => {
+    let b = monthBuckets.get(monthKey);
+    if (!b) {
+      b = {
+        month: monthKey,
+        monthLabel: formatMonthLabel(monthKey),
+        newCustomerCount: 0,
+        firstOrderCount: 0,
+        activeCustomerIds: new Set(),
+        gmv: 0,
+        firstOrderReward: 0,
+        revenueReward: 0,
+        totalReward: 0,
+        customerGmv: new Map(),
+      };
+      monthBuckets.set(monthKey, b);
+    }
+    return b;
+  };
+
+  const referredRows = [];
+  let newCustomersThisMonth = 0;
+
+  for (const cust of Array.isArray(customers) ? customers : []) {
+    const code = String(cust?.referral?.referCode || '').trim().toUpperCase();
+    if (!code || !allowedCodes.has(code)) continue;
+
+    const p = cust.profile || {};
+    const biz = p.business || {};
+    const inv = p.invoice || {};
+    const ships = Array.isArray(p.shippingAddresses) ? p.shippingAddresses : [];
+    const name = biz.businessName || inv.companyName || p.name || cust.phone || 'Khách hàng';
+    const province = biz.province || p.province || ships[0]?.province || '';
+    const registeredAt = cust.referral?.registeredAt || cust.createdAt || null;
+    const regMonth = registeredAt ? getVnMonthKey(registeredAt) : '';
+    if (regMonth === currentMonth) newCustomersThisMonth++;
+    if (regMonth) {
+      const regBucket = ensureBucket(regMonth);
+      regBucket.newCustomerCount++;
+    }
+
+    const custOrders = completedByAccount.get(cust.id) || [];
+    let firstCompletedAt = null;
+    let firstCompletedMonth = '';
+    let windowEndMonth = '';
+    let totalGmv = 0;
+    let completedOrdersCount = 0;
+    let status = 'pending_first_order';
+    let statusLabel = 'Chờ đơn đầu';
+    const gmvByMonth = new Map();
+
+    if (custOrders.length > 0) {
+      firstCompletedAt = custOrders[0].completedAt || custOrders[0].createdAt || null;
+      firstCompletedMonth = getVnMonthKey(firstCompletedAt);
+      windowEndMonth = addMonths(firstCompletedMonth, windowMonths - 1);
+      const firstBucket = ensureBucket(firstCompletedMonth);
+      firstBucket.firstOrderCount++;
+      firstBucket.activeCustomerIds.add(cust.id);
+
+      for (const ord of custOrders) {
+        const ordMonth = getVnMonthKey(ord.completedAt || ord.createdAt);
+        if (ordMonth < firstCompletedMonth || ordMonth > windowEndMonth) continue;
+        const gmv = computeOrderNetGmv(ord);
+        completedOrdersCount++;
+        totalGmv += gmv;
+        gmvByMonth.set(ordMonth, (gmvByMonth.get(ordMonth) || 0) + gmv);
+        const mb = ensureBucket(ordMonth);
+        mb.gmv += gmv;
+        mb.activeCustomerIds.add(cust.id);
+        mb.customerGmv.set(cust.id, (mb.customerGmv.get(cust.id) || 0) + gmv);
+      }
+
+      if (currentMonth > windowEndMonth) {
+        status = 'expired';
+        statusLabel = 'Hết hạn 6 tháng';
+      } else {
+        status = 'active';
+        statusLabel = 'Đang tính thưởng';
+      }
+    }
+
+    referredRows.push({
+      id: cust.id,
+      name,
+      contactName: p.name || '',
+      entityType: biz.entityType || '',
+      phone: cust.phone || '',
+      province,
+      referCode: code,
+      sourceSite: cust.sourceSite || 'antinpharma.vn',
+      registeredAt,
+      firstCompletedAt,
+      firstCompletedMonth,
+      windowEndMonth,
+      completedOrdersCount,
+      gmv: totalGmv,
+      firstOrderReward: firstCompletedMonth ? firstOrderBonus : 0,
+      revenueReward: 0,
+      totalReward: firstCompletedMonth ? firstOrderBonus : 0,
+      status,
+      statusLabel,
+      _gmvByMonth: gmvByMonth,
+    });
+  }
+
+  for (const b of monthBuckets.values()) {
+    b.firstOrderReward = b.firstOrderCount * firstOrderBonus;
+    const rawRev = Math.round(b.gmv * revenueRate);
+    b.revenueReward = Math.min(monthlyRevenueCap, rawRev);
+    b.totalReward = b.firstOrderReward + b.revenueReward;
+    b._capRatio = rawRev > 0 ? b.revenueReward / rawRev : 1;
+  }
+
+  for (const row of referredRows) {
+    let revTotal = 0;
+    for (const [mKey, custGmv] of row._gmvByMonth.entries()) {
+      const b = monthBuckets.get(mKey);
+      const ratio = b ? b._capRatio : 1;
+      revTotal += Math.round(custGmv * revenueRate * ratio);
+    }
+    row.revenueReward = revTotal;
+    row.totalReward = row.firstOrderReward + revTotal;
+    delete row._gmvByMonth;
+  }
+
+  referredRows.sort((a, b) => String(b.registeredAt || '').localeCompare(String(a.registeredAt || '')));
+
+  const monthlyRewards = [...monthBuckets.values()]
+    .filter(b => b.firstOrderCount > 0 || b.gmv > 0 || b.totalReward > 0)
+    .sort((a, b) => b.month.localeCompare(a.month))
+    .map(b => ({
+      month: b.month,
+      monthLabel: b.monthLabel,
+      customers: b.activeCustomerIds.size || b.firstOrderCount,
+      newCustomers: b.newCustomerCount,
+      firstOrderCount: b.firstOrderCount,
+      gmv: b.gmv,
+      firstOrderReward: b.firstOrderReward,
+      revenueReward: b.revenueReward,
+      totalReward: b.totalReward,
+    }));
+
+  const curBucket = monthBuckets.get(currentMonth);
+  const totalRewardAllTime = monthlyRewards.reduce((sum, m) => sum + m.totalReward, 0);
+
+  return {
+    config: {
+      referCode,
+      active: config?.active !== false,
+      firstOrderBonus,
+      revenueRate,
+      monthlyRevenueCap,
+      windowMonths,
+    },
+    referralLink,
+    currentMonth,
+    currentMonthLabel,
+    utmTerm,
+    updatedAt: new Date(now).toISOString(),
+    updatedAtText: formatVnDateTime(now),
+    kpis: {
+      month: currentMonth,
+      monthLabel: currentMonthLabel,
+      newCustomersThisMonth,
+      totalCustomers: referredRows.length,
+      rewardThisMonth: curBucket?.totalReward || 0,
+      firstOrderRewardThisMonth: curBucket?.firstOrderReward || 0,
+      revenueRewardThisMonth: curBucket?.revenueReward || 0,
+      gmvThisMonth: curBucket?.gmv || 0,
+      totalRewardAllTime,
+    },
+    customers: referredRows,
+    monthlyRewards,
+  };
+}
 
 export function validateBannerIntervalSec(raw, fallback = DEFAULT_BANNER_INTERVAL_SEC) {
   if (raw === undefined || raw === null || raw === '') return fallback;
@@ -1758,6 +2074,89 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       .slice(0, limit);
     return json({ok: true, total: entries.length, orders});
+  }
+
+  if (path === '/seller/order/status') {
+    const requestId = cleanLine(body?.requestId, 80);
+    if (!requestId) throw new SellerError('Thiếu mã đơn hàng cần cập nhật.');
+    const fulfillmentStatus = cleanLine(body?.fulfillmentStatus, 30);
+    if (!VALID_ORDER_FULFILLMENT.has(fulfillmentStatus)) {
+      throw new SellerError('Trạng thái xử lý đơn hàng không hợp lệ.');
+    }
+    let discountVnd;
+    if (body?.discountVnd !== undefined && body?.discountVnd !== null && body?.discountVnd !== '') {
+      const n = Number(body.discountVnd);
+      if (!Number.isFinite(n) || n < 0 || n > 1e12) {
+        throw new SellerError('Giá trị giảm trừ khuyến mãi không hợp lệ.');
+      }
+      discountVnd = Math.round(n);
+    }
+    const accountIdHint = cleanLine(body?.accountId, 80);
+    const updated = await state.blockConcurrencyWhile(async () => {
+      const prefix = accountIdHint ? `history:${encodeURIComponent(accountIdHint)}:` : 'history:';
+      const entries = await listPrefix(storage, prefix);
+      let found = entries.find(([, rec]) => rec?.requestId === requestId);
+      if (!found && accountIdHint) {
+        const allEntries = await listPrefix(storage, 'history:');
+        found = allEntries.find(([, rec]) => rec?.requestId === requestId);
+      }
+      if (!found) throw new SellerError('Không tìm thấy đơn hàng.', 404);
+      const [key, record] = found;
+      const nowIso = new Date().toISOString();
+      const next = {
+        ...record,
+        fulfillmentStatus,
+        fulfillmentUpdatedAt: nowIso,
+      };
+      if (fulfillmentStatus === 'completed') {
+        next.completedAt = record.completedAt || nowIso;
+      } else {
+        delete next.completedAt;
+      }
+      if (discountVnd !== undefined) {
+        next.discountVnd = discountVnd;
+      }
+      await storage.put(key, next);
+      const resolvedAccountId = decodeURIComponent(key.split(':')[1] || '');
+      return {accountId: resolvedAccountId, ...next};
+    });
+    return json({ok: true, order: updated});
+  }
+
+  if (path === '/seller/affiliate') {
+    const config = await getOrCreateAffiliateConfig(storage, state);
+    const [orderEntries, customers] = await Promise.all([
+      listPrefix(storage, 'history:'),
+      (async () => {
+        if (!env?.ACCOUNTS) return [];
+        try {
+          const accounts = env.ACCOUNTS.get(env.ACCOUNTS.idFromName('customer-accounts'));
+          const cRes = await accounts.fetch(new Request('https://internal/internal/admin/customers/list', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-Client-Key': clientKey || 'seller-admin'},
+            body: JSON.stringify({limit: 2000}),
+          }));
+          if (!cRes.ok) return [];
+          const cData = await cRes.json().catch(() => ({}));
+          return Array.isArray(cData?.customers) ? cData.customers : [];
+        } catch {
+          return [];
+        }
+      })(),
+    ]);
+    const orders = orderEntries.map(([key, record]) => {
+      const accountId = decodeURIComponent(key.split(':')[1] || '');
+      return {accountId, ...record};
+    });
+    let storefrontUrl = 'https://antinpharma.vn';
+    if (env?.CATALOGUE_URL) {
+      try {
+        const parsed = new URL(env.CATALOGUE_URL);
+        if (parsed.protocol === 'https:') storefrontUrl = parsed.origin;
+      } catch {}
+    }
+    const report = computeAffiliateReport({config, customers, orders, storefrontUrl});
+    return json({ok: true, ...report});
   }
 
   if (path === '/seller/misa') {

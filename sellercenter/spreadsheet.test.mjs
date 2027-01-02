@@ -5,6 +5,7 @@ import {
   parseCsv, parseXlsx, parseJsonTable, detectHeaderMapping,
   normalizeImportRows, exportProductsToCsv,
   exportCustomersToMisaXlsx, exportOrdersToMisaXlsx, suggestMisaCustomerCode,
+  exportAffiliateToXlsx,
 } from './spreadsheet.js';
 
 function buildMinimalZip(files) {
@@ -223,4 +224,46 @@ test('generates genuine MISA AMIS .xlsx for customers & sales invoices preservin
   assert.equal(parsedOrd.rows[1]['ĐVT'], 'Chai');
   assert.equal(parsedOrd.rows[1]['% thuế GTGT'], '8');
   assert.equal(parsedOrd.rows[1]['Tiền thuế GTGT'], '12000');
+});
+
+test('exports affiliate customers and monthly rewards to multi-sheet .xlsx workbook', async () => {
+  const bytes = exportAffiliateToXlsx({
+    referCode: 'AT7K9M2P4X',
+    customers: [
+      {
+        name: 'Nhà thuốc An Khang',
+        entityType: 'Nhà thuốc',
+        phone: '0905123456',
+        province: 'Thành phố Đà Nẵng',
+        referCode: 'AT7K9M2P4X',
+        registeredAt: '2027-01-02T05:00:00.000Z',
+        completedOrdersCount: 2,
+        gmv: 50000000,
+        firstOrderReward: 100000,
+        revenueReward: 50000,
+        totalReward: 150000,
+        statusLabel: 'Đang tính thưởng',
+      },
+    ],
+    monthlyRewards: [
+      {
+        month: '2027-01',
+        monthLabel: '01/2027',
+        customers: 1,
+        newCustomers: 1,
+        firstOrderCount: 1,
+        gmv: 50000000,
+        firstOrderReward: 100000,
+        revenueReward: 50000,
+        totalReward: 150000,
+      },
+    ],
+  });
+  const parsed = await parseXlsx(bytes);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0]['Tên khách hàng'], 'Nhà thuốc An Khang');
+  assert.equal(parsed.rows[0]['Số điện thoại'], '0905123456');
+  assert.equal(parsed.rows[0]['Tỉnh/Thành'], 'Thành phố Đà Nẵng');
+  assert.equal(parsed.rows[0]['Tổng thưởng (VNĐ)'], '150000');
+  assert.equal(parsed.rows[0]['Trạng thái'], 'Đang tính thưởng');
 });

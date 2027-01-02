@@ -388,3 +388,37 @@ test('Seller Center admin endpoints list customers, set MISA code/review status,
   assert.equal(docRes.status,200);
   assert.match(docRes.data.doc.dataUrl,/^data:application\/pdf;base64,/);
 });
+
+test('registration stores valid affiliate referral code + UTM and ignores malformed codes safely',async()=>{
+  const accDo=new CustomerAccounts(memoryState());
+  const api=client(accDo),secret=password();
+
+  const regRef=await api('register',registration(secret,{
+    phone:'0912345678',
+    referral:{
+      referCode:'at7k9m2p4x',
+      utmSource:'seller_center',
+      utmMedium:'referral_link',
+      utmCampaign:'seller_affiliate',
+      utmTerm:'202701',
+    },
+  }));
+  assert.equal(regRef.profile.referCode,'AT7K9M2P4X');
+
+  const regBad=await api('register',registration(secret,{
+    phone:'0912345679',
+    referral:{referCode:'<script>bad</script>'},
+  }));
+  assert.equal(regBad.profile.referCode,undefined);
+
+  const listRes=await accDo.fetch(new Request('https://internal/internal/admin/customers/list',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({limit:10}),
+  }));
+  const listData=await listRes.json();
+  const refCust=listData.customers.find(c=>c.id===regRef.profile.id);
+  const badCust=listData.customers.find(c=>c.id===regBad.profile.id);
+  assert.equal(refCust.referral.referCode,'AT7K9M2P4X');
+  assert.equal(refCust.referral.utmSource,'seller_center');
+  assert.equal(refCust.referral.utmTerm,'202701');
+  assert.equal(badCust.referral,undefined);
+});

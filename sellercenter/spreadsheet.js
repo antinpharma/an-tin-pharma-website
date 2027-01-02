@@ -831,3 +831,64 @@ export function exportOrdersToMisaXlsx(orders = [], {
 
   return buildXlsxBytes([{name: 'Chung_tu_ban_hang_MISA', headers, rows}]);
 }
+
+export function exportAffiliateToXlsx({
+  customers = [],
+  monthlyRewards = [],
+  referCode = '',
+} = {}) {
+  const customerHeaders = [
+    'Tên khách hàng',
+    'Loại hình',
+    'Số điện thoại',
+    'Tỉnh/Thành',
+    'Mã giới thiệu',
+    'Ngày đăng ký',
+    'Đơn hoàn thành (6 tháng)',
+    'GMV tính thưởng (VNĐ)',
+    'Thưởng đơn đầu (VNĐ)',
+    'Thưởng doanh thu (VNĐ)',
+    'Tổng thưởng (VNĐ)',
+    'Trạng thái',
+  ];
+  const customerRows = customers.map(c => [
+    c.name || '',
+    c.entityType || '',
+    String(c.phone || ''),
+    c.province || '',
+    c.referCode || referCode || '',
+    c.registeredAt ? formatDateVn(c.registeredAt) : '',
+    Number(c.completedOrdersCount || 0),
+    Number(c.gmv || 0),
+    Number(c.firstOrderReward || 0),
+    Number(c.revenueReward || 0),
+    Number(c.totalReward || 0),
+    c.statusLabel || '',
+  ]);
+
+  const monthHeaders = [
+    'Tháng',
+    'Khách tính thưởng',
+    'Khách đăng ký mới',
+    'Đơn đầu hoàn thành',
+    'GMV (VNĐ)',
+    'Thưởng đơn đầu (VNĐ)',
+    'Thưởng doanh thu (VNĐ)',
+    'Tổng thưởng (VNĐ)',
+  ];
+  const monthRows = monthlyRewards.map(m => [
+    m.monthLabel || m.month || '',
+    Number(m.customers || 0),
+    Number(m.newCustomers || 0),
+    Number(m.firstOrderCount || 0),
+    Number(m.gmv || 0),
+    Number(m.firstOrderReward || 0),
+    Number(m.revenueReward || 0),
+    Number(m.totalReward || 0),
+  ]);
+
+  return buildXlsxBytes([
+    {name: 'Khach_hang_gioi_thieu', headers: customerHeaders, rows: customerRows},
+    {name: 'Thuong_theo_thang', headers: monthHeaders, rows: monthRows},
+  ]);
+}

@@ -1,6 +1,58 @@
 /* Customer B2B pharmaceutical profiles stay on the server. On antinpharma.vn, sessions use HttpOnly Secure SameSite=Lax cookies on api.antinpharma.vn; cross-site mirrors fall back to Bearer tokens. */
 (()=>{
-  const legacyKey='antin-account-session-v1',hintKey='antin-account-hint-v2',dialog=document.getElementById('accountDialog');
+  const legacyKey='antin-account-session-v1',hintKey='antin-account-hint-v2',referralKey='antin-referral-v1',dialog=document.getElementById('accountDialog');
+  const REFERRAL_TTL_MS=30*24*3600*1000;
+  let openedViaReferralLink=false;
+
+  function readStoredReferral(){
+    try{
+      const raw=localStorage.getItem(referralKey);
+      if(!raw)return null;
+      const parsed=JSON.parse(raw);
+      if(!parsed||typeof parsed.referCode!=='string'||!/^[A-Za-z0-9_-]{4,32}$/.test(parsed.referCode))return null;
+      if(Number.isFinite(parsed.capturedAt)&&Date.now()-parsed.capturedAt>REFERRAL_TTL_MS){
+        localStorage.removeItem(referralKey);
+        return null;
+      }
+      return parsed;
+    }catch{return null;}
+  }
+  function captureUrlReferral(){
+    try{
+      const params=new URLSearchParams(location.search);
+      const rawCode=(params.get('referCode')||params.get('ref')||'').trim().toUpperCase();
+      if(!/^[A-Z0-9_-]{4,32}$/.test(rawCode))return;
+      openedViaReferralLink=true;
+      const payload={
+        referCode:rawCode,
+        utmSource:(params.get('utm_source')||'').trim().slice(0,80),
+        utmMedium:(params.get('utm_medium')||'').trim().slice(0,80),
+        utmCampaign:(params.get('utm_campaign')||'').trim().slice(0,80),
+        utmTerm:(params.get('utm_term')||'').trim().slice(0,40),
+        capturedAt:Date.now(),
+      };
+      try{localStorage.setItem(referralKey,JSON.stringify(payload));}catch{}
+    }catch{}
+  }
+  function clearStoredReferral(){
+    try{localStorage.removeItem(referralKey);}catch{}
+  }
+  function applyReferralToRegisterForm(){
+    const stored=readStoredReferral();
+    const input=document.getElementById('registerReferCode');
+    const banner=document.getElementById('registerReferralBanner');
+    if(input&&stored?.referCode&&!input.value.trim())input.value=stored.referCode;
+    const activeCode=(input?.value||stored?.referCode||'').trim().toUpperCase();
+    if(banner){
+      if(activeCode){
+        banner.textContent=`✓ Đăng ký qua link giới thiệu · Mã: ${activeCode}`;
+        banner.hidden=false;
+      }else{
+        banner.hidden=true;
+      }
+    }
+  }
+  captureUrlReferral();
   const feedback=document.getElementById('accountFeedback');
   const apiBase=new URL(window.ANTIN_CONFIG.ORDER_API_URL).origin;
   const cookieMode=(()=>{
@@ -539,7 +591,10 @@
     $('profileView').hidden=!signed;
     document.querySelectorAll('.account-tabs button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accountView===name)));
     report('');
-    if(name==='register'&&!signed)mountTurnstile('registerTurnstile','register');
+    if(name==='register'&&!signed){
+      mountTurnstile('registerTurnstile','register');
+      applyReferralToRegisterForm();
+    }
     if(isReset){
       mountTurnstile('resetTurnstile','reset_request');
       const typed=$('loginPhone').value.trim();
@@ -614,6 +669,16 @@
       address:$('registerAddress').value.trim(),
       isDefault:true,
     }];
+    const storedRef=readStoredReferral();
+    const inputReferCode=($('registerReferCode')?.value||'').trim().toUpperCase();
+    const finalReferCode=inputReferCode||storedRef?.referCode||'';
+    const referral=finalReferCode?{
+      referCode:finalReferCode,
+      utmSource:storedRef?.utmSource||'',
+      utmMedium:storedRef?.utmMedium||'',
+      utmCampaign:storedRef?.utmCampaign||'',
+      utmTerm:storedRef?.utmTerm||'',
+    }:undefined;
     const body={
       name:$('registerName').value.trim(),
       phone:$('registerPhone').value.trim(),
@@ -625,6 +690,7 @@
       password:$('registerPassword').value,
       confirmPassword:$('registerConfirm').value,
       consent:event.target.elements.namedItem('consent').checked,
+      ...(referral?{referral}:{}),
       business,
       invoice,
       shippingAddresses,
@@ -637,6 +703,7 @@
     run(async()=>{
       try{
         const regRes=await request('register',body);
+        clearStoredReferral();
         accept(regRes);
         const queuedSlots=DOC_SLOTS.filter(s=>regDocs[s].length>0);
         if(queuedSlots.length){
@@ -970,6 +1037,11 @@
     }
   }
   const ready=restoreSession();
+  if(openedViaReferralLink){
+    ready.finally(()=>{
+      if(!profile&&!dialog.open)open('register');
+    });
+  }
   window.AntinAccount={
     open,ready,
     get profile(){return profile;},

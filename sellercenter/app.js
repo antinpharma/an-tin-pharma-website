@@ -2,7 +2,9 @@ import {
   stripAccents, parseCsv, parseXlsx, parseJsonTable,
   detectHeaderMapping, normalizeImportRows, exportProductsToCsv,
   exportCustomersToMisaXlsx, exportCustomersToCsv, exportOrdersToMisaXlsx, suggestMisaCustomerCode,
-} from './spreadsheet.js?v=20261225-misa-customers-1';
+  exportAffiliateToXlsx,
+} from './spreadsheet.js?v=20270102-affiliate-1';
+import {renderQrToDataUrl} from './qrcode.js?v=20270102-affiliate-1';
 
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
@@ -117,6 +119,13 @@ const state = {
   // Direct Google Drive Data sàn Sync
   sheetSync: null,
   sheetWebhookSecret: '',
+  // Affiliate program (Tiếp thị liên kết)
+  affiliate: null,
+  affiliateSearch: '',
+  affiliatePage: 1,
+  affiliatePageSize: 10,
+  affiliateQrUrl: '',
+  affiliateQrLink: '',
 };
 
 const $ = id => document.getElementById(id);
@@ -773,6 +782,7 @@ const BREADCRUMBS = {
   banners: ['Trang chủ', 'Quảng cáo hãng dược'],
   customers: ['Trang chủ', 'Khách hàng doanh nghiệp'],
   orders: ['Trang chủ', 'Đơn hàng website & MISA'],
+  affiliate: ['Chương trình tiếp thị liên kết'],
   settings: ['Trang chủ', 'Cài đặt & Đồng bộ'],
 };
 
@@ -803,6 +813,7 @@ function renderCurrentView() {
   else if (state.view === 'customers') void loadAndRenderCustomers();
   else if (state.view === 'drafts') renderDrafts();
   else if (state.view === 'orders') void loadAndRenderOrders();
+  else if (state.view === 'affiliate') void loadAndRenderAffiliate();
   else if (state.view === 'settings') renderSettings();
 }
 
@@ -2460,7 +2471,7 @@ function renderCustomersView() {
       return `<tr>
         <td>
           <strong>${esc(biz.businessName || p.name || '—')}</strong>
-          <div class="muted-sm">${siteBadgeHtml(c.sourceSite)} ${biz.entityType ? `<span class="pill pill-blue">${esc(biz.entityType)}</span> ` : ''}${esc(p.name || '')} · <strong>${esc(c.phone || '')}</strong></div>
+          <div class="muted-sm">${siteBadgeHtml(c.sourceSite)} ${biz.entityType ? `<span class="pill pill-blue">${esc(biz.entityType)}</span> ` : ''}${c.referral?.referCode ? `<span class="pill pill-green" title="Đăng ký qua link tiếp thị liên kết">GT: ${esc(c.referral.referCode)}</span> ` : ''}${esc(p.name || '')} · <strong>${esc(c.phone || '')}</strong></div>
           ${c.email ? `<div class="muted-sm">${esc(c.email)}</div>` : ''}
         </td>
         <td>
@@ -2685,6 +2696,11 @@ function renderOrdersList() {
       : order.status === 'uncertain'
         ? '<span class="pill pill-amber">Chưa rõ kết quả</span>'
         : '<span class="pill pill-slate">Đang xử lý</span>';
+    const fulfill = order.fulfillmentStatus || 'pending';
+    const fulfillCls = fulfill === 'completed' ? ' is-completed' : fulfill === 'cancelled' ? ' is-cancelled' : '';
+    const refBadge = acc?.referral?.referCode
+      ? `<span class="pill pill-green" title="Khách tiếp thị liên kết (${esc(acc.referral.referCode)})">GT: ${esc(acc.referral.referCode)}</span>`
+      : '';
     return `<div class="order-card">
       <div class="order-card-head">
         <label class="order-check-label">
@@ -2692,12 +2708,19 @@ function renderOrdersList() {
           <span>
             <strong>Đơn #${esc(String(order.requestId || '').slice(0, 8).toUpperCase())}</strong>
             ${siteBadgeHtml(order.site)}
+            ${refBadge}
             <span class="muted-sm"> · ${esc(formatDateTime(order.createdAt))}${misaCode ? ` · Mã KH MISA: <b>${esc(misaCode)}</b>` : ''}</span>
           </span>
         </label>
         <div class="row-actions">
           <strong>${unknown === items.length ? 'Liên hệ' : total.toLocaleString('vi-VN') + 'đ'}</strong>
           ${pill}
+          <select class="order-fulfill-select${fulfillCls}" data-order-status="${esc(order.requestId)}" data-order-account="${esc(order.accountId || '')}" aria-label="Trạng thái hoàn thành đơn hàng">
+            <option value="pending"${fulfill === 'pending' ? ' selected' : ''}>Chờ xác nhận</option>
+            <option value="processing"${fulfill === 'processing' ? ' selected' : ''}>Đang xử lý</option>
+            <option value="completed"${fulfill === 'completed' ? ' selected' : ''}>✓ Hoàn thành</option>
+            <option value="cancelled"${fulfill === 'cancelled' ? ' selected' : ''}>Đã hủy</option>
+          </select>
           <button type="button" class="btn btn-outline btn-sm" data-export-single-order="${esc(order.requestId)}">📊 Xuất Excel MISA</button>
           ${acc ? `<button type="button" class="btn btn-ghost btn-sm" data-open-customer="${esc(acc.id)}">Hồ sơ KH</button>` : ''}
         </div>
@@ -2738,6 +2761,145 @@ async function loadAndRenderOrders(force = false) {
     }
   }
   renderOrdersList();
+}
+
+// ============================================================
+// VIEW 6B: AFFILIATE PROGRAM (TIẾP THỊ LIÊN KẾT)
+// ============================================================
+function formatAffVnd(amount) {
+  const num = Number(amount) || 0;
+  return `${Math.round(num).toLocaleString('vi-VN')} ₫`;
+}
+
+function buildAffiliateShareMessage(referralLink) {
+  return `🎁 Đăng ký mới tài khoản nhà thuốc, quầy thuốc tại An Tín Pharma qua đường dẫn sau: ${referralLink}\nAn Tín Pharma — Nhà phân phối dược phẩm chính hãng, giá sỉ minh bạch dành cho nhà thuốc, quầy thuốc & phòng khám toàn quốc.`;
+}
+
+function affiliateStatusBadge(status, label) {
+  if (status === 'active') return `<span class="pill pill-green">${esc(label || 'Đang tính thưởng')}</span>`;
+  if (status === 'expired') return `<span class="pill pill-slate">${esc(label || 'Hết hạn 6 tháng')}</span>`;
+  return `<span class="pill pill-amber">${esc(label || 'Chờ đơn đầu')}</span>`;
+}
+
+async function ensureAffiliateQr(link) {
+  if (!link) return '';
+  if (state.affiliateQrLink === link && state.affiliateQrUrl) return state.affiliateQrUrl;
+  try {
+    const dataUrl = await renderQrToDataUrl(link, {size: 440, logoSrc: 'logo.svg'});
+    state.affiliateQrLink = link;
+    state.affiliateQrUrl = dataUrl;
+    const img = $('affiliateQrImg');
+    if (img) img.src = dataUrl;
+    return dataUrl;
+  } catch {
+    return '';
+  }
+}
+
+function renderAffiliateView() {
+  const data = state.affiliate;
+  if (!data) return;
+
+  const kpis = data.kpis || {};
+  const monthLabel = kpis.monthLabel || data.currentMonthLabel || '--/----';
+  $('affKpiCustLabel').textContent = `Khách phát sinh tháng ${monthLabel}`;
+  $('affKpiCustVal').textContent = String(kpis.newCustomersThisMonth || 0);
+  $('affKpiCustSub').textContent = `Tổng ${kpis.totalCustomers || 0} khách đã giới thiệu`;
+
+  $('affKpiRewardLabel').textContent = `Thưởng tháng ${monthLabel}`;
+  $('affKpiRewardVal').textContent = formatAffVnd(kpis.rewardThisMonth || 0);
+  $('affKpiRewardSub').textContent = `Thưởng đơn đầu: ${formatAffVnd(kpis.firstOrderRewardThisMonth || 0)}  ·  Thưởng doanh thu: ${formatAffVnd(kpis.revenueRewardThisMonth || 0)}`;
+
+  $('affKpiGmvLabel').textContent = `GMV tháng ${monthLabel}`;
+  $('affKpiGmvVal').textContent = formatAffVnd(kpis.gmvThisMonth || 0);
+  $('affKpiGmvSub').textContent = `Tổng thưởng từ đầu chương trình: ${formatAffVnd(kpis.totalRewardAllTime || 0)}`;
+
+  $('affUpdatedLine').textContent = `Dữ liệu cập nhật lần cuối vào ${data.updatedAtText || formatDateTime(data.updatedAt)}`;
+
+  const navBadge = $('navAffiliateCount');
+  if (navBadge) {
+    const totalCust = Number(kpis.totalCustomers || 0);
+    navBadge.textContent = String(totalCust);
+    navBadge.hidden = totalCust === 0;
+  }
+
+  const allCustomers = Array.isArray(data.customers) ? data.customers : [];
+  const monthly = Array.isArray(data.monthlyRewards) ? data.monthlyRewards : [];
+  $('affiliateExportBtn').disabled = allCustomers.length === 0 && monthly.length === 0;
+
+  const link = data.referralLink || '';
+  $('affiliateReferralLink').value = link;
+  if (link) void ensureAffiliateQr(link);
+
+  // Customers table with live search + pagination
+  const q = stripAccents(state.affiliateSearch || '');
+  const filtered = q
+    ? allCustomers.filter(c => stripAccents([c.name, c.contactName, c.phone, c.province, c.statusLabel].filter(Boolean).join(' ')).includes(q))
+    : allCustomers;
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / state.affiliatePageSize));
+  if (state.affiliatePage > totalPages) state.affiliatePage = totalPages;
+  const startIdx = (state.affiliatePage - 1) * state.affiliatePageSize;
+  const slice = filtered.slice(startIdx, startIdx + state.affiliatePageSize);
+
+  const custTbody = $('affCustomersTbody');
+  if (!filtered.length) {
+    custTbody.innerHTML = `<tr><td colspan="4" class="aff-empty-cell">${
+      allCustomers.length
+        ? 'Không tìm thấy khách hàng phù hợp với từ khóa tìm kiếm'
+        : 'Chưa có khách hàng nào đăng ký bằng mã giới thiệu của bạn'
+    }</td></tr>`;
+    $('affCustomersFooter').textContent = `Hiển thị 0–0 trong ${filtered.length} khách hàng`;
+  } else {
+    custTbody.innerHTML = slice.map(c => `<tr>
+      <td>
+        <strong>${esc(c.name)}</strong>
+        ${c.phone ? `<div class="muted-sm">${esc(c.phone)}${c.completedOrdersCount ? ` · ${c.completedOrdersCount} đơn hoàn thành` : ''}</div>` : ''}
+      </td>
+      <td>${esc(c.province || '—')}</td>
+      <td class="text-right"><strong>${esc(formatAffVnd(c.totalReward))}</strong></td>
+      <td>${affiliateStatusBadge(c.status, c.statusLabel)}</td>
+    </tr>`).join('');
+    $('affCustomersFooter').textContent = `Hiển thị ${startIdx + 1}–${startIdx + slice.length} trong ${filtered.length} khách hàng`;
+  }
+  const pager = $('affCustomersPager');
+  pager.hidden = totalPages <= 1;
+  if (!pager.hidden) {
+    $('affPageIndicator').textContent = `${state.affiliatePage} / ${totalPages}`;
+    $('affPrevPage').disabled = state.affiliatePage <= 1;
+    $('affNextPage').disabled = state.affiliatePage >= totalPages;
+  }
+
+  // Monthly rewards table
+  const monthTbody = $('affMonthlyTbody');
+  if (!monthly.length) {
+    monthTbody.innerHTML = '<tr><td colspan="5" class="aff-empty-cell">Chưa có tháng nào được chốt thưởng</td></tr>';
+    $('affMonthlyFooter').textContent = 'Hiển thị 0 trong 0 tháng';
+  } else {
+    monthTbody.innerHTML = monthly.map(m => `<tr>
+      <td><strong>${esc(m.monthLabel || m.month)}</strong></td>
+      <td class="text-right">${Number(m.customers || 0).toLocaleString('vi-VN')}</td>
+      <td class="text-right">${esc(formatAffVnd(m.gmv || 0))}</td>
+      <td class="text-right"><strong>${esc(formatAffVnd(m.totalReward || 0))}</strong></td>
+      <td class="text-right">
+        <button type="button" class="btn btn-ghost btn-sm" data-aff-export-month="${esc(m.month)}">Excel</button>
+      </td>
+    </tr>`).join('');
+    $('affMonthlyFooter').textContent = `Hiển thị ${monthly.length} trong ${monthly.length} tháng`;
+  }
+}
+
+async function loadAndRenderAffiliate(force = false) {
+  if (!state.affiliate || force) {
+    try {
+      const res = await apiPost('/seller/affiliate', {});
+      state.affiliate = res;
+    } catch (err) {
+      toast(err.message || 'Không tải được dữ liệu tiếp thị liên kết.', 'err');
+      return;
+    }
+  }
+  renderAffiliateView();
 }
 
 // ============================================================
@@ -3022,7 +3184,7 @@ function bindEvents() {
       saveSession(res.token);
       state.admin = res.admin;
       showApp();
-      setView('products');
+      setView(initialViewFromHash());
       await loadBootstrap();
       toast('Đăng nhập Seller Center thành công!');
     } catch (err) {
@@ -3454,6 +3616,7 @@ function bindEvents() {
     await Promise.all([
       loadBootstrap({forceFreshCatalogue: true}),
       loadMisaInventory({refresh: true, silent: true}),
+      ...(state.view === 'affiliate' ? [loadAndRenderAffiliate(true)] : []),
     ]);
     toast('Đã làm mới danh mục website và kho MISA.');
   });
@@ -4014,7 +4177,105 @@ function bindEvents() {
     );
     toast(`Đã xuất danh mục ${list.length} khách hàng của các đơn đã chọn chuẩn MISA AMIS!`);
   });
-  document.addEventListener('change', e => {
+  // Affiliate view interactions
+  $('affiliateCustomerSearch')?.addEventListener('input', e => {
+    state.affiliateSearch = e.target.value;
+    state.affiliatePage = 1;
+    renderAffiliateView();
+  });
+  $('affPrevPage')?.addEventListener('click', () => {
+    if (state.affiliatePage > 1) { state.affiliatePage--; renderAffiliateView(); }
+  });
+  $('affNextPage')?.addEventListener('click', () => {
+    state.affiliatePage++;
+    renderAffiliateView();
+  });
+  $('affiliateCopyLinkBtn')?.addEventListener('click', async () => {
+    const link = $('affiliateReferralLink')?.value.trim() || state.affiliate?.referralLink || '';
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast('Đã sao chép link giới thiệu!');
+    } catch {
+      $('affiliateReferralLink')?.select();
+      toast('Không thể sao chép tự động — hãy bấm Ctrl+C.', 'err');
+    }
+  });
+  $('affiliateDownloadQrBtn')?.addEventListener('click', async () => {
+    const link = state.affiliate?.referralLink || $('affiliateReferralLink')?.value.trim() || '';
+    if (!link) return;
+    const dataUrl = await ensureAffiliateQr(link);
+    if (!dataUrl) { toast('Chưa tạo được ảnh mã QR.', 'err'); return; }
+    const code = state.affiliate?.config?.referCode || 'antin';
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `an-tin-pharma-qr-gioi-thieu-${code}.png`;
+    a.click();
+    toast('Đã tải xuống mã QR giới thiệu khách hàng!');
+  });
+  $('affiliateShareBtn')?.addEventListener('click', () => {
+    const link = state.affiliate?.referralLink || $('affiliateReferralLink')?.value.trim() || '';
+    if (!link) return;
+    $('affiliateShareText').value = buildAffiliateShareMessage(link);
+    $('affiliateShareDialog').showModal();
+  });
+  $('closeAffiliateShareBtn')?.addEventListener('click', () => $('affiliateShareDialog')?.close());
+  $('copyAffiliateShareBtn')?.addEventListener('click', async () => {
+    const text = $('affiliateShareText')?.value || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Đã sao chép nội dung chia sẻ!');
+      $('affiliateShareDialog')?.close();
+    } catch {
+      $('affiliateShareText')?.select();
+      toast('Không thể sao chép tự động — hãy bấm Ctrl+C.', 'err');
+    }
+  });
+  $('affiliateExportBtn')?.addEventListener('click', () => {
+    const data = state.affiliate;
+    if (!data || (!data.customers?.length && !data.monthlyRewards?.length)) return;
+    const bytes = exportAffiliateToXlsx({
+      customers: data.customers || [],
+      monthlyRewards: data.monthlyRewards || [],
+      referCode: data.config?.referCode || '',
+    });
+    downloadBlobFile(
+      bytes,
+      `AnTin-TiepThiLienKet-${dateStampFile()}.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    toast('Đã xuất báo cáo chương trình tiếp thị liên kết (.xlsx)!');
+  });
+
+  document.addEventListener('change', async e => {
+    const statusSel = e.target.closest('[data-order-status]');
+    if (statusSel) {
+      const requestId = statusSel.dataset.orderStatus;
+      const accountId = statusSel.dataset.orderAccount || '';
+      const nextStatus = statusSel.value;
+      const ord = (state.orders || []).find(o => o.requestId === requestId);
+      const prevStatus = ord?.fulfillmentStatus || 'pending';
+      statusSel.disabled = true;
+      try {
+        const res = await apiPost('/seller/order/status', {requestId, accountId, fulfillmentStatus: nextStatus});
+        if (ord && res.order) {
+          ord.fulfillmentStatus = res.order.fulfillmentStatus;
+          ord.completedAt = res.order.completedAt;
+          ord.fulfillmentUpdatedAt = res.order.fulfillmentUpdatedAt;
+        }
+        state.affiliate = null;
+        renderOrdersList();
+        const labelMap = {pending: 'Chờ xác nhận', processing: 'Đang xử lý', completed: 'Hoàn thành', cancelled: 'Đã hủy'};
+        toast(`Đã cập nhật đơn #${String(requestId).slice(0, 8).toUpperCase()} → ${labelMap[nextStatus] || nextStatus}.`);
+      } catch (err) {
+        statusSel.value = prevStatus;
+        toast(err.message || 'Không cập nhật được trạng thái đơn hàng.', 'err');
+      } finally {
+        statusSel.disabled = false;
+      }
+      return;
+    }
     const cb = e.target.closest('[data-order-select]');
     if (!cb) return;
     const id = cb.dataset.orderSelect;
@@ -4026,6 +4287,25 @@ function bindEvents() {
     if ($('selectAllOrdersMisa')) $('selectAllOrdersMisa').checked = filtered.length > 0 && selCount === filtered.length;
   });
   document.addEventListener('click', async e => {
+    const expAffMonth = e.target.closest('[data-aff-export-month]');
+    if (expAffMonth) {
+      const mKey = expAffMonth.dataset.affExportMonth;
+      const data = state.affiliate;
+      const monthRow = (data?.monthlyRewards || []).find(m => m.month === mKey);
+      if (!monthRow) return;
+      const bytes = exportAffiliateToXlsx({
+        customers: (data.customers || []).filter(c => c.firstCompletedMonth <= mKey && (!c.windowEndMonth || c.windowEndMonth >= mKey)),
+        monthlyRewards: [monthRow],
+        referCode: data.config?.referCode || '',
+      });
+      downloadBlobFile(
+        bytes,
+        `AnTin-TiepThiLienKet-${mKey}.xlsx`,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      toast(`Đã xuất báo cáo tiếp thị liên kết tháng ${monthRow.monthLabel}!`);
+      return;
+    }
     const openCust = e.target.closest('[data-open-customer]');
     if (openCust) {
       const id = openCust.dataset.openCustomer;
@@ -4125,10 +4405,32 @@ function bindAsyncClassificationScripts() {
   if (d && !window.ANTIN_DEPARTMENTS) d.addEventListener('load', onReady, {once: true});
 }
 
+const HASH_VIEW_MAP = {
+  '#dashboard': 'dashboard',
+  '#products': 'products',
+  '#stock-report': 'stock-report',
+  '#banners': 'banners',
+  '#customers': 'customers',
+  '#orders': 'orders',
+  '#affiliate': 'affiliate',
+  '#settings': 'settings',
+};
+
+function initialViewFromHash() {
+  return HASH_VIEW_MAP[String(location.hash || '').toLowerCase()] || 'products';
+}
+
 async function init() {
   initClassificationSelectors();
   bindAsyncClassificationScripts();
   bindEvents();
+
+  window.addEventListener('hashchange', () => {
+    const target = HASH_VIEW_MAP[String(location.hash || '').toLowerCase()];
+    if (target && !$('appShell').hidden && state.view !== target) {
+      setView(target);
+    }
+  });
 
   if (COOKIE_MODE) {
     try { localStorage.removeItem(TOKEN_KEY); } catch {}
@@ -4142,7 +4444,7 @@ async function init() {
     showApp();
     const hydrated = restoreBootCache('cookie');
     if (hydrated) rebuildProducts();
-    setView('products');
+    setView(initialViewFromHash());
     await loadBootstrap({silent: hydrated});
     return;
   }
@@ -4157,7 +4459,7 @@ async function init() {
   showApp();
   const hydrated = restoreBootCache(savedToken.slice(0, 12));
   if (hydrated) rebuildProducts();
-  setView('products');
+  setView(initialViewFromHash());
   // Skip redundant /seller/me round-trip: /seller/bootstrap validates the session directly (401 -> loginGate).
   await loadBootstrap({silent: hydrated});
 }

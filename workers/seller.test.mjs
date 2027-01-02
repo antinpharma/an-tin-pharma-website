@@ -5,6 +5,7 @@ import {
   validateProductId, formatPriceVnd, sanitizeImageUrl, detectImageType,
   toPublicOverlayItem, mergePricesWithSeller, mergeCatalogueWithSeller,
   parseMisaInventoryCsv, validateSheetWebhookUrl, buildSheetSyncPayloadItem,
+  computeAffiliateReport,
 } from './seller.mjs';
 
 function makeStorage(initial = []) {
@@ -808,4 +809,198 @@ test('POST /admin/misa ingests authenticated MISA data without public sheet ID; 
     body: JSON.stringify({currentPassword: 'SuperSecretPassword123', newPassword: 'NewStrongPassword999'}),
   }), env);
   assert.equal(rateLimitedPwd.status, 429);
+});
+
+test('computeAffiliateReport enforces 100k first-order bonus, 0.1% GMV (20M cap), and 6-month window', () => {
+  const config = {
+    referCode: 'AT9X2K4M7P',
+    active: true,
+    firstOrderBonus: 100000,
+    revenueRate: 0.001,
+    monthlyRevenueCap: 20000000,
+    windowMonths: 6,
+  };
+  const now = Date.parse('2027-07-10T05:00:00.000Z'); // Vietnam month 2027-07
+
+  // Empty report
+  const empty = computeAffiliateReport({config, customers: [], orders: [], now});
+  assert.equal(empty.kpis.monthLabel, '07/2027');
+  assert.equal(empty.kpis.totalCustomers, 0);
+  assert.equal(empty.kpis.rewardThisMonth, 0);
+  assert.equal(empty.monthlyRewards.length, 0);
+  assert.equal(
+    empty.referralLink,
+    'https://antinpharma.vn/?referCode=AT9X2K4M7P&utm_source=seller_center&utm_medium=referral_link&utm_campaign=seller_affiliate&utm_term=202707'
+  );
+
+  const customers = [
+    {
+      id: 'c-old',
+      phone: '0901111111',
+      referral: {referCode: 'AT9X2K4M7P', registeredAt: '2027-01-05T03:00:00.000Z'},
+      profile: {name: 'Chủ cũ', province: 'TP. Đà Nẵng', business: {businessName: 'Nhà thuốc Cũ', province: 'Thành phố Đà Nẵng'}},
+    },
+    {
+      id: 'c-new',
+      phone: '0902222222',
+      referral: {referCode: 'AT9X2K4M7P', registeredAt: '2027-07-02T03:00:00.000Z'},
+      profile: {name: 'Chủ mới', province: 'TP. HCM', business: {businessName: 'Quầy thuốc Mới', province: 'TP. Hồ Chí Minh'}},
+    },
+    {
+      id: 'c-pending',
+      phone: '0903333333',
+      referral: {referCode: 'AT9X2K4M7P', registeredAt: '2027-07-05T03:00:00.000Z'},
+      profile: {name: 'Chờ đơn', province: 'Hà Nội'},
+    },
+    {
+      id: 'c-unrelated',
+      phone: '0904444444',
+      referral: {referCode: 'OTHERCODE'},
+      profile: {name: 'Không khớp'},
+    },
+  ];
+
+  const orders = [
+    // c-old completes first order in 2027-01 -> eligible months 2027-01..2027-06
+    {
+      accountId: 'c-old',
+      requestId: 'ord-1',
+      fulfillmentStatus: 'completed',
+      completedAt: '2027-01-10T04:00:00.000Z',
+      items: [{productId: '1', quantity: 10, price: 1000000}], // 10,000,000
+      discountVnd: 1000000, // net GMV = 9,000,000 -> rev reward = 9,000
+    },
+    // c-old order in month 6 (2027-06) -> STILL eligible
+    {
+      accountId: 'c-old',
+      requestId: 'ord-2',
+      fulfillmentStatus: 'completed',
+      completedAt: '2027-06-15T04:00:00.000Z',
+      items: [{productId: '1', quantity: 20, price: 1000000}], // 20,000,000 -> rev reward = 20,000
+    },
+    // c-old order in month 7 (2027-07) -> OUTSIDE 6-month window, must NOT count!
+    {
+      accountId: 'c-old',
+      requestId: 'ord-3',
+      fulfillmentStatus: 'completed',
+      completedAt: '2027-07-08T04:00:00.000Z',
+      items: [{productId: '1', quantity: 100, price: 1000000}],
+    },
+    // c-new huge order in 2027-07 -> 25B GMV, 0.1% = 25M -> capped at 20,000,000 + 100,000 first-order bonus!
+    {
+      accountId: 'c-new',
+      requestId: 'ord-4',
+      fulfillmentStatus: 'completed',
+      completedAt: '2027-07-04T04:00:00.000Z',
+      items: [{productId: '1', quantity: 25000, price: 1000000}],
+    },
+    // c-pending has only non-completed order -> must NOT count
+    {
+      accountId: 'c-pending',
+      requestId: 'ord-5',
+      fulfillmentStatus: 'pending',
+      createdAt: '2027-07-06T04:00:00.000Z',
+      items: [{productId: '1', quantity: 5, price: 1000000}],
+    },
+  ];
+
+  const report = computeAffiliateReport({config, customers, orders, now});
+  assert.equal(report.kpis.totalCustomers, 3);
+  assert.equal(report.kpis.newCustomersThisMonth, 2); // c-new + c-pending registered in 2027-07
+  assert.equal(report.kpis.gmvThisMonth, 25000000000);
+  assert.equal(report.kpis.firstOrderRewardThisMonth, 100000);
+  assert.equal(report.kpis.revenueRewardThisMonth, 20000000); // capped at 20M!
+  assert.equal(report.kpis.rewardThisMonth, 20100000);
+  // All-time = Jan (100k + 9k) + Jun (20k) + Jul (100k + 20M) = 20,229,000
+  assert.equal(report.kpis.totalRewardAllTime, 20229000);
+
+  const oldRow = report.customers.find(c => c.id === 'c-old');
+  assert.equal(oldRow.status, 'expired');
+  assert.equal(oldRow.statusLabel, 'Hết hạn 6 tháng');
+  assert.equal(oldRow.gmv, 29000000);
+  assert.equal(oldRow.totalReward, 129000);
+
+  const newRow = report.customers.find(c => c.id === 'c-new');
+  assert.equal(newRow.status, 'active');
+  assert.equal(newRow.statusLabel, 'Đang tính thưởng');
+  assert.equal(newRow.totalReward, 20100000);
+
+  const pendRow = report.customers.find(c => c.id === 'c-pending');
+  assert.equal(pendRow.status, 'pending_first_order');
+  assert.equal(pendRow.statusLabel, 'Chờ đơn đầu');
+  assert.equal(pendRow.totalReward, 0);
+});
+
+test('/seller/affiliate persists referCode and /seller/order/status triggers completed-order rewards', async () => {
+  const stateObj = makeStorage([
+    ['history:cust-ref:9999999999000:ord-aff-1', {
+      requestId: 'ord-aff-1',
+      createdAt: '2027-01-02T05:00:00.000Z',
+      status: 'sent',
+      items: [{productId: '1146', name: 'Klenzit-C', quantity: 10, price: 200000}],
+    }],
+  ]);
+  const mockCustomers = [];
+  const {env} = makeEnv(stateObj, {
+    CATALOGUE_URL: 'https://antinpharma.vn/catalogue.js',
+    ACCOUNTS: {
+      idFromName: () => 'accounts',
+      get: () => ({
+        fetch: async () => Response.json({ok: true, customers: mockCustomers}),
+      }),
+    },
+  });
+
+  const loginRes = await sellerPost(env, '/seller/login', {username: 'antinpharma', password: 'SuperSecretPassword123'});
+  const {token} = await loginRes.json();
+
+  // First call auto-generates persistent referCode
+  const aff1Res = await sellerPost(env, '/seller/affiliate', {}, token);
+  assert.equal(aff1Res.status, 200);
+  const aff1 = await aff1Res.json();
+  assert.match(aff1.config.referCode, /^AT[A-Z0-9]{8}$/);
+  assert.equal(aff1.kpis.totalCustomers, 0);
+  assert.ok(aff1.referralLink.startsWith(`https://antinpharma.vn/?referCode=${aff1.config.referCode}`));
+
+  // Add a referred customer using that exact referCode
+  mockCustomers.push({
+    id: 'cust-ref',
+    phone: '0905123456',
+    createdAt: '2027-01-02T04:00:00.000Z',
+    referral: {referCode: aff1.config.referCode, registeredAt: '2027-01-02T04:00:00.000Z'},
+    profile: {name: 'Dược sĩ Lan', province: 'Thành phố Đà Nẵng', business: {businessName: 'Nhà thuốc Lan Anh', province: 'Thành phố Đà Nẵng'}},
+  });
+
+  // Before marking order completed -> pending first order
+  const aff2 = await (await sellerPost(env, '/seller/affiliate', {}, token)).json();
+  assert.equal(aff2.config.referCode, aff1.config.referCode);
+  assert.equal(aff2.kpis.totalCustomers, 1);
+  assert.equal(aff2.customers[0].status, 'pending_first_order');
+  assert.equal(aff2.kpis.totalRewardAllTime, 0);
+
+  // Reject invalid order fulfillment status
+  const badStatus = await sellerPost(env, '/seller/order/status', {
+    requestId: 'ord-aff-1',
+    accountId: 'cust-ref',
+    fulfillmentStatus: 'bogus',
+  }, token);
+  assert.equal(badStatus.status, 400);
+
+  // Mark order completed -> awards 100,000đ + 0.1% of 2,000,000đ (= 2,000đ) = 102,000đ
+  const doneRes = await sellerPost(env, '/seller/order/status', {
+    requestId: 'ord-aff-1',
+    accountId: 'cust-ref',
+    fulfillmentStatus: 'completed',
+  }, token);
+  assert.equal(doneRes.status, 200);
+  const doneData = await doneRes.json();
+  assert.equal(doneData.order.fulfillmentStatus, 'completed');
+  assert.ok(doneData.order.completedAt);
+
+  const aff3 = await (await sellerPost(env, '/seller/affiliate', {}, token)).json();
+  assert.equal(aff3.customers[0].status, 'active');
+  assert.equal(aff3.customers[0].gmv, 2000000);
+  assert.equal(aff3.customers[0].totalReward, 102000);
+  assert.equal(aff3.kpis.totalRewardAllTime, 102000);
+  assert.equal(aff3.monthlyRewards.length, 1);
 });
