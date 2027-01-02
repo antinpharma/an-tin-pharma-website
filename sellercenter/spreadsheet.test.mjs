@@ -266,4 +266,13 @@ test('exports affiliate customers and monthly rewards to multi-sheet .xlsx workb
   assert.equal(parsed.rows[0]['Tỉnh/Thành'], 'Thành phố Đà Nẵng');
   assert.equal(parsed.rows[0]['Tổng thưởng (VNĐ)'], '150000');
   assert.equal(parsed.rows[0]['Trạng thái'], 'Đang tính thưởng');
+
+  const parsedMonthSheet = await parseXlsx(bytes, {sheetIndex: 1});
+  assert.equal(parsedMonthSheet.rows.length, 1);
+  assert.equal(parsedMonthSheet.rows[0]['Tháng'], '01/2027');
+  assert.equal(parsedMonthSheet.rows[0]['Khách tính thưởng'], '1');
+  assert.equal(parsedMonthSheet.rows[0]['GMV (VNĐ)'], '50000000');
+  assert.equal(parsedMonthSheet.rows[0]['Thưởng đơn đầu (VNĐ)'], '100000');
+  assert.equal(parsedMonthSheet.rows[0]['Thưởng doanh thu (VNĐ)'], '50000');
+  assert.equal(parsedMonthSheet.rows[0]['Tổng thưởng (VNĐ)'], '150000');
 });

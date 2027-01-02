@@ -3,8 +3,8 @@ import {
   detectHeaderMapping, normalizeImportRows, exportProductsToCsv,
   exportCustomersToMisaXlsx, exportCustomersToCsv, exportOrdersToMisaXlsx, suggestMisaCustomerCode,
   exportAffiliateToXlsx,
-} from './spreadsheet.js?v=20270102-affiliate-1';
-import {renderQrToDataUrl} from './qrcode.js?v=20270102-affiliate-1';
+} from './spreadsheet.js?v=20270102-affiliate-3';
+import {renderQrToDataUrl} from './qrcode.js?v=20270102-affiliate-3';
 
 const CFG = window.ANTIN_SELLER_CONFIG || {};
 const API_BASE = String(CFG.API_BASE || '').replace(/\/+$/, '');
@@ -121,6 +121,8 @@ const state = {
   sheetWebhookSecret: '',
   // Affiliate program (Tiếp thị liên kết)
   affiliate: null,
+  affiliateLoadedAt: 0,
+  affiliateLoading: false,
   affiliateSearch: '',
   affiliatePage: 1,
   affiliatePageSize: 10,
@@ -786,8 +788,18 @@ const BREADCRUMBS = {
   settings: ['Trang chủ', 'Cài đặt & Đồng bộ'],
 };
 
+const TOP_HASH_VIEWS = new Set(['dashboard', 'products', 'stock-report', 'import', 'drafts', 'banners', 'customers', 'orders', 'affiliate', 'settings']);
+
 function setView(view, {customCrumb} = {}) {
   state.view = view;
+  if (TOP_HASH_VIEWS.has(view) && typeof history?.replaceState === 'function') {
+    const desiredHash = view === 'products' ? '' : `#${view}`;
+    if (location.hash !== desiredHash) {
+      try {
+        history.replaceState(null, '', desiredHash || (location.pathname + location.search));
+      } catch {}
+    }
+  }
   document.querySelectorAll('.view-section').forEach(el => {
     el.hidden = el.id !== `view-${view}`;
   });
@@ -2783,9 +2795,13 @@ function affiliateStatusBadge(status, label) {
 
 async function ensureAffiliateQr(link) {
   if (!link) return '';
-  if (state.affiliateQrLink === link && state.affiliateQrUrl) return state.affiliateQrUrl;
+  if (state.affiliateQrLink === link && state.affiliateQrUrl) {
+    const img = $('affiliateQrImg');
+    if (img && img.src !== state.affiliateQrUrl) img.src = state.affiliateQrUrl;
+    return state.affiliateQrUrl;
+  }
   try {
-    const dataUrl = await renderQrToDataUrl(link, {size: 440, logoSrc: 'logo.svg'});
+    const dataUrl = await renderQrToDataUrl(link, {size: 440, brandMark: true});
     state.affiliateQrLink = link;
     state.affiliateQrUrl = dataUrl;
     const img = $('affiliateQrImg');
@@ -2794,6 +2810,11 @@ async function ensureAffiliateQr(link) {
   } catch {
     return '';
   }
+}
+
+function currentVnMonthLabel() {
+  const vn = new Date(Date.now() + 7 * 3600000);
+  return `${String(vn.getUTCMonth() + 1).padStart(2, '0')}/${vn.getUTCFullYear()}`;
 }
 
 function renderAffiliateView() {
@@ -2890,16 +2911,32 @@ function renderAffiliateView() {
 }
 
 async function loadAndRenderAffiliate(force = false) {
-  if (!state.affiliate || force) {
+  if (!state.affiliate) {
+    const ml = currentVnMonthLabel();
+    if ($('affKpiCustLabel')) $('affKpiCustLabel').textContent = `Khách phát sinh tháng ${ml}`;
+    if ($('affKpiRewardLabel')) $('affKpiRewardLabel').textContent = `Thưởng tháng ${ml}`;
+    if ($('affKpiGmvLabel')) $('affKpiGmvLabel').textContent = `GMV tháng ${ml}`;
+  } else {
+    renderAffiliateView();
+  }
+  const isStale = !state.affiliateLoadedAt || Date.now() - state.affiliateLoadedAt > 20000;
+  if (!state.affiliate || force || isStale) {
+    if (state.affiliateLoading) return;
+    state.affiliateLoading = true;
     try {
       const res = await apiPost('/seller/affiliate', {});
       state.affiliate = res;
+      state.affiliateLoadedAt = Date.now();
     } catch (err) {
-      toast(err.message || 'Không tải được dữ liệu tiếp thị liên kết.', 'err');
+      if (!state.affiliate || force) {
+        toast(err.message || 'Không tải được dữ liệu tiếp thị liên kết.', 'err');
+      }
       return;
+    } finally {
+      state.affiliateLoading = false;
     }
   }
-  renderAffiliateView();
+  if (state.view === 'affiliate') renderAffiliateView();
 }
 
 // ============================================================
@@ -3613,12 +3650,15 @@ function bindEvents() {
   $('nextProductPage').addEventListener('click', () => { state.page++; renderProductList(); });
 
   $('topbarRefresh').addEventListener('click', async () => {
+    state.affiliate = null;
+    state.affiliateLoadedAt = 0;
+    const isAff = state.view === 'affiliate';
     await Promise.all([
-      loadBootstrap({forceFreshCatalogue: true}),
+      loadBootstrap({forceFreshCatalogue: true, silent: isAff}),
       loadMisaInventory({refresh: true, silent: true}),
-      ...(state.view === 'affiliate' ? [loadAndRenderAffiliate(true)] : []),
+      ...(isAff ? [loadAndRenderAffiliate(true)] : []),
     ]);
-    toast('Đã làm mới danh mục website và kho MISA.');
+    toast(isAff ? 'Đã làm mới dữ liệu chương trình tiếp thị liên kết.' : 'Đã làm mới danh mục website và kho MISA.');
   });
 
   $('exportCsvBtn').addEventListener('click', () => {
@@ -4180,6 +4220,14 @@ function bindEvents() {
   // Affiliate view interactions
   $('affiliateCustomerSearch')?.addEventListener('input', e => {
     state.affiliateSearch = e.target.value;
+    if ($('clearAffiliateSearch')) $('clearAffiliateSearch').hidden = !state.affiliateSearch;
+    state.affiliatePage = 1;
+    renderAffiliateView();
+  });
+  $('clearAffiliateSearch')?.addEventListener('click', () => {
+    state.affiliateSearch = '';
+    if ($('affiliateCustomerSearch')) $('affiliateCustomerSearch').value = '';
+    $('clearAffiliateSearch').hidden = true;
     state.affiliatePage = 1;
     renderAffiliateView();
   });
@@ -4296,8 +4344,21 @@ function bindEvents() {
       const data = state.affiliate;
       const monthRow = (data?.monthlyRewards || []).find(m => m.month === mKey);
       if (!monthRow) return;
+      const monthCustomers = (data.customers || [])
+        .filter(c => Boolean(c?.byMonth?.[mKey]))
+        .map(c => {
+          const ms = c.byMonth[mKey];
+          return {
+            ...c,
+            completedOrdersCount: ms.orders,
+            gmv: ms.gmv,
+            firstOrderReward: ms.firstOrderReward,
+            revenueReward: ms.revenueReward,
+            totalReward: ms.totalReward,
+          };
+        });
       const bytes = exportAffiliateToXlsx({
-        customers: (data.customers || []).filter(c => c.firstCompletedMonth <= mKey && (!c.windowEndMonth || c.windowEndMonth >= mKey)),
+        customers: monthCustomers,
         monthlyRewards: [monthRow],
         referCode: data.config?.referCode || '',
       });
@@ -4412,6 +4473,8 @@ const HASH_VIEW_MAP = {
   '#dashboard': 'dashboard',
   '#products': 'products',
   '#stock-report': 'stock-report',
+  '#import': 'import',
+  '#drafts': 'drafts',
   '#banners': 'banners',
   '#customers': 'customers',
   '#orders': 'orders',

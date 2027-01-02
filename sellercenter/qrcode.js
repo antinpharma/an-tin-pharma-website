@@ -51,7 +51,7 @@ function rsRemainder(data, ecCount) {
 
 // ISO/IEC 18004 Table 9 for Error Correction Level H (30% recovery — safe for centered logo).
 // [version, ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw]
-const VERSION_SPEC_H = [
+export const VERSION_SPEC_H = [
   null,
   [1, 17, 1, 9, 0, 0],
   [2, 28, 1, 16, 0, 0],
@@ -194,7 +194,7 @@ function encodeDataCodewords(bytes, version) {
   return new Uint8Array(interleaved);
 }
 
-function buildFunctionGrid(version) {
+export function buildFunctionGrid(version) {
   const size = 17 + 4 * version;
   const modules = Array.from({length: size}, () => new Uint8Array(size));
   const isFunc = Array.from({length: size}, () => new Uint8Array(size));
@@ -440,12 +440,60 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function drawAnTinBrandMark(ctx, bx, by, badgeSize, scale) {
+  const pad = Math.max(4, Math.round(badgeSize * 0.14));
+  const inner = badgeSize - pad * 2;
+  // Exact bounding box of An Tin Pharma's A+ mark in logo.svg: x in [24, 98] (w=74), y in [15, 61] (h=46)
+  const unit = inner / 74;
+  const ox = bx + pad - 24 * unit;
+  const oy = by + pad + (inner - 46 * unit) / 2 - 15 * unit;
+
+  ctx.save();
+  drawRoundedRect(ctx, bx, by, badgeSize, badgeSize, Math.round(badgeSize * 0.2));
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, Math.round(scale * 0.4));
+  ctx.strokeStyle = '#ece3da';
+  ctx.stroke();
+
+  ctx.translate(ox, oy);
+  ctx.scale(unit, unit);
+
+  // Orange 'A' diagonal + vertical stem
+  ctx.fillStyle = '#ea5a2a';
+  ctx.beginPath();
+  ctx.moveTo(24, 61);
+  ctx.lineTo(50, 16);
+  ctx.lineTo(72, 16);
+  ctx.lineTo(49, 61);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(61, 15);
+  ctx.lineTo(79, 15);
+  ctx.lineTo(79, 40);
+  ctx.lineTo(67, 40);
+  ctx.closePath();
+  ctx.fill();
+
+  // Amber medical '+' cross
+  ctx.fillStyle = '#ffb636';
+  drawRoundedRect(ctx, 67, 40, 31, 11, 2);
+  ctx.fill();
+  drawRoundedRect(ctx, 77, 30, 11, 31, 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
 export async function renderQrToDataUrl(text, {
   size = 440,
   quietZone = 4,
   fg = '#111827',
   bg = '#ffffff',
-  logoSrc = 'logo.svg',
+  brandMark = true,
+  logoSrc = '',
 } = {}) {
   const {size: matrixSize, modules} = generateQrMatrix(text);
   const totalModules = matrixSize + quietZone * 2;
@@ -469,22 +517,30 @@ export async function renderQrToDataUrl(text, {
     }
   }
 
-  if (logoSrc) {
+  const badgeSize = Math.round(canvasSize * 0.17);
+  const bx = Math.round((canvasSize - badgeSize) / 2);
+  const by = Math.round((canvasSize - badgeSize) / 2);
+
+  if (brandMark) {
+    drawAnTinBrandMark(ctx, bx, by, badgeSize, scale);
+  } else if (logoSrc) {
     try {
       const img = await loadImage(logoSrc);
-      const badgeSize = Math.round(canvasSize * 0.21);
-      const bx = Math.round((canvasSize - badgeSize) / 2);
-      const by = Math.round((canvasSize - badgeSize) / 2);
-      const pad = Math.max(5, Math.round(badgeSize * 0.12));
-
+      const pad = Math.max(4, Math.round(badgeSize * 0.12));
+      const box = badgeSize - pad * 2;
+      const iw = img.naturalWidth || img.width || 1;
+      const ih = img.naturalHeight || img.height || 1;
+      const fit = Math.min(box / iw, box / ih);
+      const dw = iw * fit;
+      const dh = ih * fit;
       ctx.save();
-      drawRoundedRect(ctx, bx, by, badgeSize, badgeSize, Math.round(badgeSize * 0.18));
+      drawRoundedRect(ctx, bx, by, badgeSize, badgeSize, Math.round(badgeSize * 0.2));
       ctx.fillStyle = '#ffffff';
       ctx.fill();
-      ctx.lineWidth = Math.max(2, Math.round(scale * 0.45));
-      ctx.strokeStyle = '#efe7df';
+      ctx.lineWidth = Math.max(2, Math.round(scale * 0.4));
+      ctx.strokeStyle = '#ece3da';
       ctx.stroke();
-      ctx.drawImage(img, bx + pad, by + pad, badgeSize - pad * 2, badgeSize - pad * 2);
+      ctx.drawImage(img, bx + pad + (box - dw) / 2, by + pad + (box - dh) / 2, dw, dh);
       ctx.restore();
     } catch {}
   }

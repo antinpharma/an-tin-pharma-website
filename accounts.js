@@ -2,7 +2,7 @@
 (()=>{
   const legacyKey='antin-account-session-v1',hintKey='antin-account-hint-v2',referralKey='antin-referral-v1',dialog=document.getElementById('accountDialog');
   const REFERRAL_TTL_MS=30*24*3600*1000;
-  let openedViaReferralLink=false;
+  let openedViaReferralLink=false,referralFieldTouched=false;
 
   function readStoredReferral(){
     try{
@@ -36,21 +36,36 @@
   }
   function clearStoredReferral(){
     try{localStorage.removeItem(referralKey);}catch{}
+    if(location.search&&typeof history?.replaceState==='function'){
+      try{
+        const url=new URL(location.href);
+        let changed=false;
+        for(const k of ['referCode','ref','utm_source','utm_medium','utm_campaign','utm_term']){
+          if(url.searchParams.has(k)){url.searchParams.delete(k);changed=true;}
+        }
+        if(changed)history.replaceState(null,'',url.pathname+url.search+url.hash);
+      }catch{}
+    }
+  }
+  function updateReferralBanner(){
+    const input=document.getElementById('registerReferCode');
+    const banner=document.getElementById('registerReferralBanner');
+    if(!banner)return;
+    const code=(input?.value||'').trim().toUpperCase();
+    if(code&&/^[A-Z0-9_-]{4,32}$/.test(code)){
+      banner.textContent=`✓ Đăng ký với mã giới thiệu: ${code}`;
+      banner.hidden=false;
+    }else{
+      banner.hidden=true;
+    }
   }
   function applyReferralToRegisterForm(){
     const stored=readStoredReferral();
     const input=document.getElementById('registerReferCode');
-    const banner=document.getElementById('registerReferralBanner');
-    if(input&&stored?.referCode&&!input.value.trim())input.value=stored.referCode;
-    const activeCode=(input?.value||stored?.referCode||'').trim().toUpperCase();
-    if(banner){
-      if(activeCode){
-        banner.textContent=`✓ Đăng ký qua link giới thiệu · Mã: ${activeCode}`;
-        banner.hidden=false;
-      }else{
-        banner.hidden=true;
-      }
+    if(input&&stored?.referCode&&!referralFieldTouched&&!input.value.trim()){
+      input.value=stored.referCode;
     }
+    updateReferralBanner();
   }
   captureUrlReferral();
   const feedback=document.getElementById('accountFeedback');
@@ -670,14 +685,16 @@
       isDefault:true,
     }];
     const storedRef=readStoredReferral();
-    const inputReferCode=($('registerReferCode')?.value||'').trim().toUpperCase();
-    const finalReferCode=inputReferCode||storedRef?.referCode||'';
+    const referInput=$('registerReferCode');
+    const inputReferCode=(referInput?.value||'').trim().toUpperCase();
+    const finalReferCode=referInput?inputReferCode:(storedRef?.referCode||'');
+    const sameAsStored=Boolean(storedRef?.referCode&&finalReferCode===storedRef.referCode.toUpperCase());
     const referral=finalReferCode?{
       referCode:finalReferCode,
-      utmSource:storedRef?.utmSource||'',
-      utmMedium:storedRef?.utmMedium||'',
-      utmCampaign:storedRef?.utmCampaign||'',
-      utmTerm:storedRef?.utmTerm||'',
+      utmSource:sameAsStored?(storedRef.utmSource||''):'',
+      utmMedium:sameAsStored?(storedRef.utmMedium||''):'',
+      utmCampaign:sameAsStored?(storedRef.utmCampaign||''):'',
+      utmTerm:sameAsStored?(storedRef.utmTerm||''):'',
     }:undefined;
     const body={
       name:$('registerName').value.trim(),
@@ -734,6 +751,8 @@
           }
         }
         event.target.reset();
+        referralFieldTouched=false;
+        updateReferralBanner();
         $('regSameInvoice').checked=true;
         $('regSameShipping').checked=true;
         for(const slot of DOC_SLOTS){regDocs[slot]=[];renderDocList('reg',slot);}
@@ -870,6 +889,7 @@
   }
   $('regSameInvoice')?.addEventListener('change',()=>{if($('regSameInvoice').checked)syncRegInvoiceFromBiz();});
   $('regSameShipping')?.addEventListener('change',()=>{if($('regSameShipping').checked)syncRegShippingFromBiz();});
+  $('registerReferCode')?.addEventListener('input',()=>{referralFieldTouched=true;updateReferralBanner();});
 
   $('editInvoiceBtn')?.addEventListener('click',()=>renderInvoiceTab(true));
   $('cancelInvoiceEditBtn')?.addEventListener('click',()=>renderInvoiceTab(false));

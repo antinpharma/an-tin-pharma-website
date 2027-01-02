@@ -929,6 +929,45 @@ test('computeAffiliateReport enforces 100k first-order bonus, 0.1% GMV (20M cap)
   assert.equal(pendRow.status, 'pending_first_order');
   assert.equal(pendRow.statusLabel, 'Chờ đơn đầu');
   assert.equal(pendRow.totalReward, 0);
+  assert.deepEqual(pendRow.byMonth, {});
+
+  // Per-month customer breakdown matches exact monthly totals
+  assert.deepEqual(oldRow.byMonth['2027-01'], {
+    orders: 1,
+    gmv: 9000000,
+    firstOrderReward: 100000,
+    revenueReward: 9000,
+    totalReward: 109000,
+  });
+  assert.deepEqual(oldRow.byMonth['2027-06'], {
+    orders: 1,
+    gmv: 20000000,
+    firstOrderReward: 0,
+    revenueReward: 20000,
+    totalReward: 20000,
+  });
+  assert.equal(oldRow.byMonth['2027-07'], undefined);
+
+  // Exact 1đ largest-remainder reconciliation when 3 equal customers hit the 20,000,000đ monthly cap
+  const capCusts = ['a', 'b', 'c'].map(id => ({
+    id,
+    phone: '090000000' + id,
+    referral: {referCode: 'AT9X2K4M7P', registeredAt: '2027-07-01T00:00:00.000Z'},
+    profile: {name: 'KH ' + id},
+  }));
+  const capOrders = ['a', 'b', 'c'].map(id => ({
+    accountId: id,
+    requestId: 'cap-' + id,
+    fulfillmentStatus: 'completed',
+    completedAt: '2027-07-05T00:00:00.000Z',
+    items: [{productId: '1', quantity: 10000, price: 1000000}], // 10B each -> 30B total -> 20M cap / 3
+  }));
+  const capReport = computeAffiliateReport({config, customers: capCusts, orders: capOrders, now});
+  assert.equal(capReport.kpis.revenueRewardThisMonth, 20000000);
+  const sumCustRev = capReport.customers.reduce((s, c) => s + c.revenueReward, 0);
+  const sumCustTotal = capReport.customers.reduce((s, c) => s + c.totalReward, 0);
+  assert.equal(sumCustRev, 20000000);
+  assert.equal(sumCustTotal, capReport.kpis.totalRewardAllTime);
 });
 
 test('/seller/affiliate persists referCode and /seller/order/status triggers completed-order rewards', async () => {

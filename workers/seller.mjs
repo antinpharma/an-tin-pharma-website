@@ -488,7 +488,8 @@ export function computeAffiliateReport({
         const gmv = computeOrderNetGmv(ord);
         completedOrdersCount++;
         totalGmv += gmv;
-        gmvByMonth.set(ordMonth, (gmvByMonth.get(ordMonth) || 0) + gmv);
+        const prevStat = gmvByMonth.get(ordMonth) || {orders: 0, gmv: 0};
+        gmvByMonth.set(ordMonth, {orders: prevStat.orders + 1, gmv: prevStat.gmv + gmv});
         const mb = ensureBucket(ordMonth);
         mb.gmv += gmv;
         mb.activeCustomerIds.add(cust.id);
@@ -533,18 +534,61 @@ export function computeAffiliateReport({
     const rawRev = Math.round(b.gmv * revenueRate);
     b.revenueReward = Math.min(monthlyRevenueCap, rawRev);
     b.totalReward = b.firstOrderReward + b.revenueReward;
-    b._capRatio = rawRev > 0 ? b.revenueReward / rawRev : 1;
+
+    // Allocate monthly revenue reward across customers with exact 1đ reconciliation (largest-remainder)
+    b._customerRevShare = new Map();
+    if (b.revenueReward > 0 && b.gmv > 0) {
+      const shares = [];
+      let floorSum = 0;
+      for (const [custId, custGmv] of b.customerGmv.entries()) {
+        if (custGmv <= 0) {
+          b._customerRevShare.set(custId, 0);
+          continue;
+        }
+        const exact = (custGmv / b.gmv) * b.revenueReward;
+        const fl = Math.floor(exact);
+        floorSum += fl;
+        shares.push({custId, fl, frac: exact - fl, custGmv});
+      }
+      shares.sort((a, c) => (c.frac - a.frac) || (c.custGmv - a.custGmv) || a.custId.localeCompare(c.custId));
+      let rem = b.revenueReward - floorSum;
+      for (const s of shares) {
+        const add = rem > 0 ? 1 : 0;
+        if (rem > 0) rem--;
+        b._customerRevShare.set(s.custId, s.fl + add);
+      }
+    }
   }
 
   for (const row of referredRows) {
     let revTotal = 0;
-    for (const [mKey, custGmv] of row._gmvByMonth.entries()) {
+    const byMonth = {};
+    if (row.firstCompletedMonth && !row._gmvByMonth.has(row.firstCompletedMonth)) {
+      // Zero-GMV first completed order ("Liên hệ") still earns first-order bonus in that month
+      byMonth[row.firstCompletedMonth] = {
+        orders: 1,
+        gmv: 0,
+        firstOrderReward: row.firstOrderReward,
+        revenueReward: 0,
+        totalReward: row.firstOrderReward,
+      };
+    }
+    for (const [mKey, stat] of row._gmvByMonth.entries()) {
       const b = monthBuckets.get(mKey);
-      const ratio = b ? b._capRatio : 1;
-      revTotal += Math.round(custGmv * revenueRate * ratio);
+      const mRev = b?._customerRevShare?.get(row.id) || 0;
+      const mFirst = mKey === row.firstCompletedMonth ? row.firstOrderReward : 0;
+      revTotal += mRev;
+      byMonth[mKey] = {
+        orders: stat.orders,
+        gmv: stat.gmv,
+        firstOrderReward: mFirst,
+        revenueReward: mRev,
+        totalReward: mFirst + mRev,
+      };
     }
     row.revenueReward = revTotal;
     row.totalReward = row.firstOrderReward + revTotal;
+    row.byMonth = byMonth;
     delete row._gmvByMonth;
   }
 
@@ -2055,7 +2099,7 @@ export async function handleSellerAction({path, body, authHeader, clientKey, sto
         const cRes = await accounts.fetch(new Request('https://internal/internal/admin/customers/list', {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'X-Client-Key': clientKey || 'seller-admin'},
-          body: JSON.stringify({limit: 500}),
+          body: JSON.stringify({limit: 2000}),
         }));
         if (cRes.ok) {
           const cData = await cRes.json();

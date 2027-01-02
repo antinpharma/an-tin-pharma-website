@@ -142,10 +142,12 @@ function parseWorksheetXml(xml, sharedStrings) {
   return rows;
 }
 
-export async function parseXlsx(buffer) {
+export async function parseXlsx(buffer, {sheetIndex = 0} = {}) {
   const zip = await readZipEntries(buffer);
   const sharedStrings = parseSharedStrings(await zip.readText('xl/sharedStrings.xml'));
-  const sheetPath = zip.names.find(n => /^xl\/worksheets\/sheet1\.xml$/i.test(n))
+  const targetNum = Math.max(1, Number(sheetIndex) + 1);
+  const exactRegex = new RegExp(`^xl\\/worksheets\\/sheet${targetNum}\\.xml$`, 'i');
+  const sheetPath = zip.names.find(n => exactRegex.test(n))
     || zip.names.find(n => /^xl\/worksheets\/sheet\d+\.xml$/i.test(n));
   if (!sheetPath) throw new Error('Không tìm thấy trang tính nào trong file .xlsx.');
   const sheetXml = await zip.readText(sheetPath);
