@@ -91,6 +91,8 @@ export const PUBLIC_FILES = [
   'app.js',
   'accounts.js',
   'customer-tools.js',
+  'chatbot-engine.js',
+  'chatbot.js',
   'config.js',
   'catalogue.js',
   'product-groups.js',

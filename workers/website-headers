@@ -42,6 +42,12 @@
 /customer-tools.js
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 
+/chatbot-engine.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
+/chatbot.js
+  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
+
 /config.js
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 

@@ -168,6 +168,7 @@ function setProducts(nextList){
       productByKey.set(productKey(p), p);
     }
   }
+  window.dispatchEvent(new CustomEvent('antin-catalog-updated'));
 }
 function findProduct(key){
   return productByKey.get(key);
@@ -203,6 +204,7 @@ function syncPriceSlots(){
     if(p) slot.innerHTML=priceSlotMarkup(p,slot.dataset.priceCompact==='true');
   });
   renderCart();
+  window.dispatchEvent(new CustomEvent('antin-prices-updated'));
 }
 async function loadPrivatePrices(){
   if(!PRIVATE_PRICES) return;
@@ -2215,6 +2217,51 @@ function initFooterContacts(){
     else el.hidden=true;
   }
 }
+window.AntinStore={
+  getProducts:()=>visibleProducts(),
+  productKey,
+  findProduct,
+  safeImageUrl,
+  categoryKind,
+  getPriceInfo(p){
+    return {
+      privatePrices:PRIVATE_PRICES,
+      signedIn:isSignedIn(),
+      state:priceState,
+      text:resolvedPriceText(p),
+    };
+  },
+  openProductDetail(keyOrProduct){
+    const key=typeof keyOrProduct==='string'?keyOrProduct:productKey(keyOrProduct);
+    openProductDetail(key);
+  },
+  retryPrices(){
+    void loadPrivatePrices();
+  },
+  applyFilter(filter={}){
+    const matchedCat=filter.category?resolveCategoryName(filter.category):'';
+    activeCategory=matchedCat||'Tất cả';
+    activeGroup=filter.group||'all';
+    activeDepartment=filter.department||'all';
+    activeBrand=filter.brand?(resolveBrandName(filter.brand)||filter.brand):'all';
+    activeWarehouse=filter.warehouse||'all';
+    inStockOnly=Boolean(filter.inStock);
+    savedOnly=false;
+    const input=document.getElementById('searchInput');
+    if(input){
+      input.value=filter.query?String(filter.query):'';
+      const clearBtn=document.getElementById('searchClear');
+      if(clearBtn) clearBtn.hidden=!input.value;
+    }
+    hideSearchSuggest();
+    closeFilterMenu();
+    closeMobileNav();
+    renderCategories();
+    renderProducts();
+    revealSearchResults();
+  },
+};
+
 initFooterContacts();
 if(typeof requestIdleCallback==='function') requestIdleCallback(()=>void showPriceSyncStatus(),{timeout:2500});
 else setTimeout(()=>void showPriceSyncStatus(),1200);

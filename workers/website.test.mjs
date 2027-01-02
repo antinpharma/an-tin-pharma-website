@@ -78,6 +78,8 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
     await access(join(ghOut, 'privacy.html'));
     await access(join(ghOut, 'terms.html'));
     await access(join(ghOut, 'catalogue.js'));
+    await access(join(ghOut, 'chatbot-engine.js'));
+    await access(join(ghOut, 'chatbot.js'));
     await access(join(ghOut, 'data', 'catalogue-status.json'));
     await access(join(ghOut, 'images', 'og-share.png'));
     await assert.rejects(() => access(join(ghOut, '_headers')));
@@ -95,6 +97,8 @@ test('buildSite copies all public assets and conditionally includes Cloudflare _
     assert.match(headersText, /Permissions-Policy:/);
     assert.match(headersText, /\/style\.css[\s\S]*Cache-Control: public, max-age=604800/);
     assert.match(headersText, /\/app\.js[\s\S]*Cache-Control: public, max-age=604800/);
+    assert.match(headersText, /\/chatbot-engine\.js[\s\S]*Cache-Control: public, max-age=604800/);
+    assert.match(headersText, /\/chatbot\.js[\s\S]*Cache-Control: public, max-age=604800/);
     assert.match(headersText, /X-Robots-Tag: noindex/);
     const rawCss = await readFile(join(process.cwd(), 'style.css'), 'utf8');
     const builtCss = await readFile(join(cfOut, 'style.css'), 'utf8');
