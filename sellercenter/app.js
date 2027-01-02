@@ -4216,8 +4216,11 @@ function bindEvents() {
   $('affiliateShareBtn')?.addEventListener('click', () => {
     const link = state.affiliate?.referralLink || $('affiliateReferralLink')?.value.trim() || '';
     if (!link) return;
-    $('affiliateShareText').value = buildAffiliateShareMessage(link);
+    const ta = $('affiliateShareText');
+    ta.value = buildAffiliateShareMessage(link);
     $('affiliateShareDialog').showModal();
+    ta.scrollTop = 0;
+    $('copyAffiliateShareBtn')?.focus();
   });
   $('closeAffiliateShareBtn')?.addEventListener('click', () => $('affiliateShareDialog')?.close());
   $('copyAffiliateShareBtn')?.addEventListener('click', async () => {
